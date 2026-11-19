@@ -200,6 +200,26 @@ public static class AuditActions
     /// <summary>Staff looked at the reports on a Dicari and left it up.</summary>
     public const string BountyReportsDismissed = "bounty.reports_dismissed";
 
+    /// <summary>Staff approved a store's verification application.</summary>
+    public const string StoreVerificationApproved = "store_verification.approved";
+
+    public const string StoreVerificationRejected = "store_verification.rejected";
+
+    /// <summary>Staff took the verified badge away from a store.</summary>
+    public const string StoreVerificationRevoked = "store_verification.revoked";
+
+    /// <summary>Staff opened one of a store's private documents.</summary>
+    public const string StoreVerificationDocumentViewed = "store_verification.document_viewed";
+
+    /// <summary>Staff decided a ban appeal: the ban stays.</summary>
+    public const string BanAppealUpheld = "ban_appeal.upheld";
+
+    /// <summary>Staff decided a ban appeal: the ban was lifted.</summary>
+    public const string BanAppealReversed = "ban_appeal.reversed";
+
+    /// <summary>Staff lifted an account ban directly, not through an appeal.</summary>
+    public const string AccountUnbanned = "account.unbanned";
+
     public const string HolidayAdded = "holiday.added";
 
     public const string HolidayRemoved = "holiday.removed";
@@ -219,4 +239,13 @@ public static class AuditTargets
     public const string Holiday = "holiday";
 
     public const string Bounty = "bounty";
+
+    /// <summary>A store's verification application. The id is the store owner's account id.</summary>
+    public const string StoreVerification = "store_verification";
+
+    /// <summary>A ban appeal. The id is the appeal's own (BanAppeal.Id).</summary>
+    public const string BanAppeal = "ban_appeal";
+
+    /// <summary>A marketplace account. The id is the account user id.</summary>
+    public const string Account = "account";
 }

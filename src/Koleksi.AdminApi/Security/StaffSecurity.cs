@@ -45,9 +45,28 @@ public static class AdminCapabilities
     /// <summary>Take a Dicari down, or leave it up and clear its reports.</summary>
     public const string BountiesModerate = "admin.bounties.moderate";
 
+    /// <summary>List and open store verification applications.</summary>
+    public const string StoreVerificationRead = "admin.store-verification.read";
+
+    /// <summary>Open a store's private documents (each opening is audited).</summary>
+    public const string StoreVerificationDocuments = "admin.store-verification.documents";
+
+    /// <summary>Approve or reject an application, or take a store's badge away.</summary>
+    public const string StoreVerificationDecide = "admin.store-verification.decide";
+
+    /// <summary>List and open ban appeals.</summary>
+    public const string AppealsRead = "admin.appeals.read";
+
+    /// <summary>Uphold a ban, or reverse it and lift it.</summary>
+    public const string AppealsDecide = "admin.appeals.decide";
+
+    /// <summary>Lift an account ban without waiting for an appeal.</summary>
+    public const string AccountsUnban = "admin.accounts.unban";
+
     public static IReadOnlyList<string> All { get; } =
     [
         SessionStart, AuditRead, OverviewRead, DisputesRead, DisputesNote, DisputesResolve, HolidaysRead, HolidaysEdit, BountiesRead, BountiesModerate,
+        StoreVerificationRead, StoreVerificationDocuments, StoreVerificationDecide, AppealsRead, AppealsDecide, AccountsUnban,
     ];
 }
 

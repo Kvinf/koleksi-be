@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
@@ -100,13 +101,13 @@ builder.Services
 
         options.Events = new JwtBearerEvents
         {
-            OnTokenValidated = context =>
+            OnTokenValidated = async context =>
             {
                 var clientId = context.Principal?.FindFirst("client_id")?.Value;
                 if (!string.Equals(clientId, settings.Cognito.ClientId, StringComparison.Ordinal))
                 {
                     context.Fail("Token was issued to a different application client.");
-                    return Task.CompletedTask;
+                    return;
                 }
 
                 // "access" tokens authorise API calls; "id" tokens describe a user to a
@@ -115,9 +116,25 @@ builder.Services
                 if (!string.Equals(tokenUse, "access", StringComparison.Ordinal))
                 {
                     context.Fail("Only access tokens are accepted.");
+                    return;
                 }
 
-                return Task.CompletedTask;
+                // A password account added to a Google account is another way in to that marketplace account: from here
+                // on the caller is the marketplace account, so every handler sees one stable id. See IAccountAliasStore.
+                if (context.Principal?.Identity is ClaimsIdentity identity
+                    && identity.FindFirst("sub") is { } subject)
+                {
+                    var aliases = context.HttpContext.RequestServices.GetRequiredService<IAccountAliasStore>();
+                    var marketplaceId = await aliases
+                        .FindMarketplaceIdAsync(subject.Value, context.HttpContext.RequestAborted)
+                        .ConfigureAwait(false);
+
+                    if (marketplaceId is not null)
+                    {
+                        identity.RemoveClaim(subject);
+                        identity.AddClaim(new Claim("sub", marketplaceId));
+                    }
+                }
             },
         };
     });
@@ -544,6 +561,7 @@ app.MapCaseEndpoints();
 app.MapSellerEndpoints();
 app.MapReviewEndpoints();
 app.MapWatchlistEndpoints();
+app.MapNotificationEndpoints();
 app.MapPaymentEndpoints();
 app.MapShippingWebhookEndpoints();
 app.MapInternalEndpoints();

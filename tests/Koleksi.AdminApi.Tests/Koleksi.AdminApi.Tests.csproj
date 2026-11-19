@@ -35,6 +35,7 @@
     <Compile Include="..\Koleksi.Api.Tests\Fakes\FakeAdapter.cs" Link="Fakes\FakeAdapter.cs" />
     <Compile Include="..\Koleksi.Api.Tests\Fakes\FakeBountyRepository.cs" Link="Fakes\FakeBountyRepository.cs" />
     <Compile Include="..\Koleksi.Api.Tests\Fakes\FakeBountyModerationStore.cs" Link="Fakes\FakeBountyModerationStore.cs" />
+    <Compile Include="..\Koleksi.Api.Tests\Fakes\FakeStoreVerificationRepository.cs" Link="Fakes\FakeStoreVerificationRepository.cs" />
   </ItemGroup>
 
 </Project>

@@ -85,11 +85,22 @@ public sealed class AdminApiFactory : WebApplicationFactory<Program>
 
     public FakeBountyModerationStore BountyReports { get; }
 
+    public FakeStoreVerificationRepository StoreVerifications { get; }
+
+    public FakePrivateDocumentLinks PrivateDocuments { get; } = new();
+
+    public FakeBanAppealRepository BanAppeals { get; }
+
+    public FakeStandingRepository Standings { get; } = new();
+
     public AdminApiFactory()
     {
         Disputes = new FakeDisputeStore(Orders, Audit);
         Holidays = new FakeHolidayStore(Audit);
         BountyReports = new FakeBountyModerationStore(Bounties, entry => Audit.AppendAsync(entry, CancellationToken.None).GetAwaiter().GetResult());
+        StoreVerifications = new FakeStoreVerificationRepository(entry => Audit.AppendAsync(entry, CancellationToken.None).GetAwaiter().GetResult());
+        Standings.OnAudit = entry => Audit.AppendAsync(entry, CancellationToken.None).GetAwaiter().GetResult();
+        BanAppeals = new FakeBanAppealRepository(entry => Audit.AppendAsync(entry, CancellationToken.None).GetAwaiter().GetResult());
         foreach (var (year, seed) in HolidaySeed.ByYear)
         {
             Holidays.Preload(year, seed);
@@ -145,6 +156,10 @@ public sealed class AdminApiFactory : WebApplicationFactory<Program>
             Replace<IRefundSender>(services, Refunds);
             Replace<IBountyRepository>(services, Bounties);
             Replace<IBountyModerationStore>(services, BountyReports);
+            Replace<IStoreVerificationRepository>(services, StoreVerifications);
+            Replace<IPrivateDocumentLinks>(services, PrivateDocuments);
+            Replace<IBanAppealRepository>(services, BanAppeals);
+            Replace<Koleksi.Application.Features.Standing.IAccountStandingRepository>(services, Standings);
         });
     }
 

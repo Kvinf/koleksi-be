@@ -35,6 +35,7 @@ public static class MediaKeys
         MediaPurpose.ReviewPhoto => "reviews",
         MediaPurpose.IdentityDocument => "identity",
         MediaPurpose.BountyPhoto => "bounties",
+        MediaPurpose.StoreDocument => "storedocs",
         _ => throw new ArgumentOutOfRangeException(nameof(purpose)),
     };
 

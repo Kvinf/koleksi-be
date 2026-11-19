@@ -133,6 +133,9 @@ public sealed class FakeAccountStandingRepository : FakeAdapter, IAccountStandin
         }
     }
 
+    public Task SaveWithAuditAsync(AccountStanding standing, long expectedVersion, Koleksi.Domain.Admin.AuditEntry audit, CancellationToken ct) =>
+        SaveAsync(standing, expectedVersion, ct);
+
     /// <summary>Puts an account into a given state, for tests.</summary>
     public void Seed(AccountStanding standing)
     {

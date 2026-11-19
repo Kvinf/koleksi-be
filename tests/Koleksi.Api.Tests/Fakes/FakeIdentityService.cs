@@ -67,6 +67,17 @@ public sealed class FakeIdentityService : FakeAdapter, IIdentityService
         return Task.FromResult(NextRegistration);
     }
 
+    /// <summary>Accounts added to a Google account, as (username, email, password), in call order.</summary>
+    public List<(string Username, string Email, string Password)> GooglePasswordAccounts { get; } = [];
+
+    public Task<RegistrationOutcome> RegisterPasswordForGoogleAccountAsync(
+        string username, string email, string password, CancellationToken ct)
+    {
+        ThrowIfFailing();
+        GooglePasswordAccounts.Add((username, email, password));
+        return Task.FromResult(NextRegistration);
+    }
+
     public Task<AuthenticatedSession?> RefreshAsync(
         string refreshToken, string username, CancellationToken ct)
     {

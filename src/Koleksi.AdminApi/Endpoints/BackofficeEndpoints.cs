@@ -136,6 +136,102 @@ internal static class BackofficeEndpoints
             .RequireAuthorization(AdminCapabilities.BountiesModerate)
             .RequireRateLimiting(AdminRateLimits.Write);
 
+        // Store verification. The documents are private: opening one is its own audited call, so listing and reading an
+        // application never touches them.
+        group.MapGet("/store-verifications", async (
+                [FromQuery] string? status,
+                ListStoreVerificationsHandler handler,
+                CancellationToken ct) =>
+                Results.Ok(await handler.HandleAsync(status, ct).ConfigureAwait(false)))
+            .RequireAuthorization(AdminCapabilities.StoreVerificationRead);
+
+        group.MapGet("/store-verifications/{userId}", async (string userId, GetStoreVerificationHandler handler, CancellationToken ct) =>
+                Results.Ok(await handler.HandleAsync(userId, ct).ConfigureAwait(false)))
+            .RequireAuthorization(AdminCapabilities.StoreVerificationRead);
+
+        group.MapPost("/store-verifications/{userId}/documents/{index:int}/link", async (
+                string userId,
+                int index,
+                GetStoreDocumentLinkHandler handler,
+                CancellationToken ct) =>
+                Results.Ok(await handler.HandleAsync(userId, index, ct).ConfigureAwait(false)))
+            .RequireAuthorization(AdminCapabilities.StoreVerificationDocuments)
+            .RequireRateLimiting(AdminRateLimits.Write);
+
+        group.MapPost("/store-verifications/{userId}/approve", async (
+                string userId,
+                HttpRequest request,
+                ApproveStoreVerificationHandler handler,
+                CancellationToken ct) =>
+            {
+                await handler.HandleAsync(userId, IdempotencyHeader.Read(request), ct).ConfigureAwait(false);
+                return Results.NoContent();
+            })
+            .RequireAuthorization(AdminCapabilities.StoreVerificationDecide)
+            .RequireRateLimiting(AdminRateLimits.Write);
+
+        group.MapPost("/store-verifications/{userId}/reject", async (
+                string userId,
+                [FromBody] RejectStoreVerificationRequest body,
+                HttpRequest request,
+                RejectStoreVerificationHandler handler,
+                CancellationToken ct) =>
+            {
+                await handler.HandleAsync(userId, body, IdempotencyHeader.Read(request), ct).ConfigureAwait(false);
+                return Results.NoContent();
+            })
+            .RequireAuthorization(AdminCapabilities.StoreVerificationDecide)
+            .RequireRateLimiting(AdminRateLimits.Write);
+
+        group.MapPost("/store-verifications/{userId}/revoke", async (
+                string userId,
+                [FromBody] RevokeStoreVerificationRequest body,
+                HttpRequest request,
+                RevokeStoreVerificationHandler handler,
+                CancellationToken ct) =>
+            {
+                await handler.HandleAsync(userId, body, IdempotencyHeader.Read(request), ct).ConfigureAwait(false);
+                return Results.NoContent();
+            })
+            .RequireAuthorization(AdminCapabilities.StoreVerificationDecide)
+            .RequireRateLimiting(AdminRateLimits.Write);
+
+        // Ban appeals. Reversing one lifts the account's ban.
+        group.MapGet("/appeals", async ([FromQuery] string? status, ListAppealsHandler handler, CancellationToken ct) =>
+                Results.Ok(await handler.HandleAsync(status, ct).ConfigureAwait(false)))
+            .RequireAuthorization(AdminCapabilities.AppealsRead);
+
+        group.MapGet("/appeals/{id}", async (string id, GetAppealHandler handler, CancellationToken ct) =>
+                Results.Ok(await handler.HandleAsync(id, ct).ConfigureAwait(false)))
+            .RequireAuthorization(AdminCapabilities.AppealsRead);
+
+        group.MapPost("/appeals/{id}/decision", async (
+                string id,
+                [FromBody] DecideAppealRequest body,
+                HttpRequest request,
+                DecideAppealHandler handler,
+                CancellationToken ct) =>
+            {
+                await handler.HandleAsync(id, body, IdempotencyHeader.Read(request), ct).ConfigureAwait(false);
+                return Results.NoContent();
+            })
+            .RequireAuthorization(AdminCapabilities.AppealsDecide)
+            .RequireRateLimiting(AdminRateLimits.Write);
+
+        // Accounts. Only "unban" is built; the other standing actions answer account.action_unavailable (409).
+        group.MapPost("/users/{userId}/standing", async (
+                string userId,
+                [FromBody] AccountStandingActionRequest body,
+                HttpRequest request,
+                ActOnAccountStandingHandler handler,
+                CancellationToken ct) =>
+            {
+                await handler.HandleAsync(userId, body, IdempotencyHeader.Read(request), ct).ConfigureAwait(false);
+                return Results.NoContent();
+            })
+            .RequireAuthorization(AdminCapabilities.AccountsUnban)
+            .RequireRateLimiting(AdminRateLimits.Write);
+
         return app;
     }
 }

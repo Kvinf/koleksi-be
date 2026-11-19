@@ -18,6 +18,16 @@ public sealed class WatchlistKeyTests
     }
 
     [Fact]
+    public void A_persons_notifications_have_their_own_partition_keyed_by_the_notification_id()
+    {
+        DynamoTable.NotificationPk(UserId).ShouldBe("NOTIF#" + UserId);
+        DynamoTable.NotificationSk(ListingId).ShouldBe(ListingId);
+        DynamoTable.NotificationPk(UserId).ShouldNotBe(DynamoTable.WatchlistPk(UserId));
+        DynamoTable.NotificationPk(UserId).ShouldNotBe(DynamoTable.UserPk(UserId));
+        Should.Throw<ArgumentException>(() => DynamoTable.NotificationPk(" "));
+    }
+
+    [Fact]
     public void The_watchlist_partition_is_not_the_cart_partition()
     {
         // A cart read must never page through saved listings, nor the reverse.

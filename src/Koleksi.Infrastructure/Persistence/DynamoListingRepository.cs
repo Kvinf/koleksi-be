@@ -6,6 +6,7 @@ using Amazon.DynamoDBv2.Model;
 using Koleksi.Application.Abstractions;
 using Koleksi.Application.Common;
 using Koleksi.Domain.Catalog;
+using Microsoft.Extensions.Logging;
 
 namespace Koleksi.Infrastructure.Persistence;
 
@@ -18,7 +19,10 @@ namespace Koleksi.Infrastructure.Persistence;
 /// silently overwrites a listing that already sold, and without the second, two tabs open
 /// on the same listing quietly discard one seller's edit.
 /// </remarks>
-internal sealed class DynamoListingRepository(IAmazonDynamoDB dynamo, DynamoOptions options)
+internal sealed partial class DynamoListingRepository(
+    IAmazonDynamoDB dynamo,
+    DynamoOptions options,
+    ILogger<DynamoListingRepository> logger)
     : IListingRepository
 {
     public async Task<Listing?> FindAsync(string listingId, CancellationToken ct)
@@ -156,6 +160,11 @@ internal sealed class DynamoListingRepository(IAmazonDynamoDB dynamo, DynamoOpti
     /// </summary>
     private const int MaxSellerQueryRounds = 10;
 
+    [LoggerMessage(
+        Level = LogLevel.Error,
+        Message = "Listing {ListingId} of seller {SellerId} could not be read and was left out of the page. Repair or remove the row.")]
+    private static partial void LogUnreadableListing(ILogger logger, string listingId, string sellerId, Exception failure);
+
     public async Task<Page<Listing>> ListBySellerAsync(
         string sellerId, ListingStatus? status, string? cursor, int limit, CancellationToken ct)
     {
@@ -219,7 +228,16 @@ internal sealed class DynamoListingRepository(IAmazonDynamoDB dynamo, DynamoOpti
 
             foreach (var item in response.Items ?? [])
             {
-                listings.Add(ListingItem.ToDomain(item));
+                // One unreadable row must not take the seller's whole dashboard down. It is left out of the page and
+                // logged by id, so it can be found and repaired; the seller's other listings still load.
+                try
+                {
+                    listings.Add(ListingItem.ToDomain(item));
+                }
+                catch (Exception failure) when (failure is FormatException or KeyNotFoundException or InvalidOperationException)
+                {
+                    LogUnreadableListing(logger, item.TryGetValue("id", out var id) ? id.S ?? "?" : "?", sellerId, failure);
+                }
             }
 
             startKey = response.LastEvaluatedKey is { Count: > 0 } ? response.LastEvaluatedKey : null;

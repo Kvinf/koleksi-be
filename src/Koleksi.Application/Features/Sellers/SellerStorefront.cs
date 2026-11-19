@@ -31,7 +31,8 @@ public sealed class GetSellerStorefrontHandler(
     IProfileRepository accounts,
     IListingRepository listings,
     IReviewRepository reviews,
-    IMediaStorage media)
+    IMediaStorage media,
+    IStoreVerificationRepository verifications)
 {
     public async Task<SellerStorefrontView?> HandleAsync(string? handle, CancellationToken ct)
     {
@@ -46,7 +47,8 @@ public sealed class GetSellerStorefrontHandler(
         var activeTask = listings.CountBySellerAsync(profile.UserId, ListingStatus.Active, ct);
         var soldTask = listings.CountBySellerAsync(profile.UserId, ListingStatus.Sold, ct);
         var ratingTask = reviews.GetStatsAsync(profile.UserId, ct);
-        await Task.WhenAll(accountTask, activeTask, soldTask, ratingTask).ConfigureAwait(false);
+        var verificationTask = verifications.FindAsync(profile.UserId, ct);
+        await Task.WhenAll(accountTask, activeTask, soldTask, ratingTask, verificationTask).ConfigureAwait(false);
 
         var account = await accountTask.ConfigureAwait(false);
 
@@ -65,12 +67,16 @@ public sealed class GetSellerStorefrontHandler(
             ContactVerified: account is { PhoneVerified: true, Phone: { Length: > 0 } },
             ActiveListingCount: await activeTask.ConfigureAwait(false),
             SoldCount: await soldTask.ConfigureAwait(false),
-            Rating: await ratingTask.ConfigureAwait(false));
+            Rating: await ratingTask.ConfigureAwait(false),
+
+            // The badge is the one public fact of an application; its note, documents and any reason stay with staff and the seller.
+            StoreVerified: (await verificationTask.ConfigureAwait(false))?.IsVerified ?? false);
     }
 }
 
 /// <param name="Handle">The public handle; never the sign-in name.</param>
 /// <param name="DisplayName">The name the seller chose to show, or <c>null</c> to show the handle.</param>
+/// <param name="StoreVerified">Staff reviewed the store's documents and approved it.</param>
 /// <param name="ContactVerified">The seller completed a one-time-code check of their phone or email.</param>
 public sealed record SellerStorefrontView(
     string Handle,
@@ -80,7 +86,8 @@ public sealed record SellerStorefrontView(
     bool ContactVerified,
     int ActiveListingCount,
     int SoldCount,
-    SellerRatingStats Rating);
+    SellerRatingStats Rating,
+    bool StoreVerified);
 
 /// <summary>Which of a seller's live listings a storefront tab wants.</summary>
 public enum StorefrontListingKind

@@ -196,6 +196,24 @@ public sealed class AccountStanding
         return StandingOutcome.Warned;
     }
 
+    /// <summary>
+    /// Lifts a ban after staff reversed it on appeal. The account starts again with a clean record: a reversed ban that kept its
+    /// three warnings would be banned again by the next one.
+    /// </summary>
+    public void LiftBan()
+    {
+        if (!IsBanned)
+        {
+            throw DomainException.For("account.not_banned", "This account is not banned.");
+        }
+
+        BannedAt = null;
+        StoredWarnings = 0;
+        LastWarningAt = null;
+        _recent.Clear();
+        Version++;
+    }
+
     private static int CleanPeriodsSince(DateTimeOffset last, DateTimeOffset now) =>
         now <= last ? 0 : (int)Math.Floor((now - last) / CleanPeriod);
 }

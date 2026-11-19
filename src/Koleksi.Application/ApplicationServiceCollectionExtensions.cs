@@ -2,6 +2,7 @@ using Koleksi.Application.Features.Bounties;
 using Koleksi.Application.Abstractions;
 using Koleksi.Application.Features.Auctions;
 using Koleksi.Application.Features.Cart;
+using Koleksi.Application.Features.Notifications;
 using Koleksi.Application.Features.Watchlist;
 using Koleksi.Application.Features.Catalog;
 using Koleksi.Application.Features.Listings;
@@ -88,6 +89,7 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<Features.Cases.ReplyToCaseHandler>();
         services.AddScoped<Features.Cases.ListMyRefundsHandler>();
         services.AddScoped<CancelOrderHandler>();
+        services.AddScoped<RetryOrderPaymentHandler>();
 
         services.AddScoped<AddToCartHandler>();
         services.AddScoped<RemoveFromCartHandler>();
@@ -98,6 +100,13 @@ public static class ApplicationServiceCollectionExtensions
         // singleton adapters. Never on ICurrentUser, which would make it per-request.
         services.AddSingleton<PublicIdentityResolver>();
         services.AddScoped<GetSellerStorefrontHandler>();
+
+        // Store verification, seller side. The staff side is registered in AddAdminApplication.
+        services.AddScoped<Features.Stores.StoreEligibilityCheck>();
+        services.AddScoped<Features.Stores.GetMyStoreVerificationHandler>();
+        services.AddScoped<Features.Stores.ApplyForStoreVerificationHandler>();
+        services.AddScoped<Features.Standing.GetMyBanAppealHandler>();
+        services.AddScoped<Features.Standing.FileBanAppealHandler>();
         services.AddScoped<ListSellerListingsHandler>();
         services.AddScoped<ListSellerReviewsHandler>();
         services.AddScoped<GetOwnPublicProfileHandler>();
@@ -113,6 +122,9 @@ public static class ApplicationServiceCollectionExtensions
 
         // The scheduled sweep. None of these read ICurrentUser: there is no caller, only a clock.
         services.AddScoped<AuctionCloseAnnouncer>();
+        services.AddScoped<NotificationWriter>();
+        services.AddScoped<ListNotificationsHandler>();
+        services.AddScoped<MarkNotificationsReadHandler>();
         services.AddScoped<CloseDueAuctionsHandler>();
         services.AddSingleton<BanStatusCache>();
         services.AddScoped<AccountStandingService>();
@@ -159,6 +171,18 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<Features.Admin.GetReportedBountyHandler>();
         services.AddScoped<Features.Admin.RemoveBountyHandler>();
         services.AddScoped<Features.Admin.DismissBountyReportsHandler>();
+
+        // Store verification, staff side.
+        services.AddScoped<Features.Admin.ListStoreVerificationsHandler>();
+        services.AddScoped<Features.Admin.GetStoreVerificationHandler>();
+        services.AddScoped<Features.Admin.GetStoreDocumentLinkHandler>();
+        services.AddScoped<Features.Admin.ApproveStoreVerificationHandler>();
+        services.AddScoped<Features.Admin.RejectStoreVerificationHandler>();
+        services.AddScoped<Features.Admin.RevokeStoreVerificationHandler>();
+        services.AddScoped<Features.Admin.ListAppealsHandler>();
+        services.AddScoped<Features.Admin.GetAppealHandler>();
+        services.AddScoped<Features.Admin.DecideAppealHandler>();
+        services.AddScoped<Features.Admin.ActOnAccountStandingHandler>();
 
         return services;
     }

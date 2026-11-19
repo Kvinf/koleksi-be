@@ -159,9 +159,9 @@ internal sealed class LocalMediaStorage(IHttpContextAccessor httpContextAccessor
 
         // Same refusal as S3MediaStorage: identity documents have no public URL, here or
         // in a deployed stage.
-        if (purpose == MediaPurpose.IdentityDocument)
+        if (purpose is MediaPurpose.IdentityDocument or MediaPurpose.StoreDocument)
         {
-            throw new InvalidOperationException("Identity documents are never served publicly.");
+            throw new InvalidOperationException("Private documents are never served publicly.");
         }
 
         var key = purpose is { } photoPurpose && MediaKeys.IsPhotoSet(photoPurpose) && !MediaKeys.IsLegacyListingPhotoKey(storageKey)
@@ -215,6 +215,7 @@ internal sealed class LocalMediaStorage(IHttpContextAccessor httpContextAccessor
             MediaPurpose.ReviewPhoto => "reviews",
             MediaPurpose.IdentityDocument => "identity",
             MediaPurpose.BountyPhoto => "bounties",
+            MediaPurpose.StoreDocument => "storedocs",
             _ => throw new ArgumentOutOfRangeException(nameof(purpose)),
         };
 
@@ -232,9 +233,9 @@ internal sealed class LocalMediaStorage(IHttpContextAccessor httpContextAccessor
             "reviews" => MediaPurpose.ReviewPhoto,
             "identity" => MediaPurpose.IdentityDocument,
             "bounties" => MediaPurpose.BountyPhoto,
+            "storedocs" => MediaPurpose.StoreDocument,
             _ => null,
         };
-
     private static string ExtensionFor(string contentType) => contentType switch
     {
         "image/jpeg" => ".jpg",

@@ -18,6 +18,12 @@ public interface IAccountStandingRepository
     /// "must not exist yet". A concurrent writer makes this throw <see cref="ConcurrencyConflictException"/>.
     /// </summary>
     Task SaveAsync(AccountStanding standing, long expectedVersion, CancellationToken ct);
+
+    /// <summary>
+    /// <see cref="SaveAsync"/> for a staff action: the record and the audit entry are written in one transaction, so a ban is never
+    /// lifted without a trace. A concurrent writer makes this throw <see cref="ConcurrencyConflictException"/>.
+    /// </summary>
+    Task SaveWithAuditAsync(AccountStanding standing, long expectedVersion, Koleksi.Domain.Admin.AuditEntry audit, CancellationToken ct);
 }
 
 /// <summary>

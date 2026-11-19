@@ -48,8 +48,56 @@ internal static class OrderEndpoints
         group.MapPost("/{orderId}/release", ConfirmDeliveryAsync).WithName("ConfirmOrderDelivery");
         group.MapPost("/{orderId}/dispute", OpenDisputeAsync).WithName("OpenOrderDispute");
         group.MapPost("/{orderId}/cancel", CancelOrderAsync).WithName("CancelOrder");
+        group.MapPost("/{orderId}/payment", RetryPaymentAsync)
+            .RequireRateLimiting(RateLimitPolicies.Checkout)
+            .WithName("RetryOrderPayment");
 
         return app;
+    }
+
+    /// <summary>
+    /// The buyer asks for a new payment on an order they have not paid. Every call (with a new idempotency key) is a
+    /// new transaction at the gateway; the same key replays the first answer. Answers like checkout does.
+    /// </summary>
+    private static async Task<IResult> RetryPaymentAsync(
+        string orderId,
+        RetryOrderPaymentHandler handler,
+        IIdentityService identity,
+        ICurrentUser user,
+        IIdempotencyStore idempotency,
+        HttpRequest http,
+        CancellationToken ct)
+    {
+        // Resolved from the caller's own bearer token, never trusted from the body (see CheckoutAsync).
+        var bearerToken = BearerToken.Read(http);
+        var email = bearerToken is null ? null : await identity.GetEmailAsync(bearerToken, ct).ConfigureAwait(false);
+        if (email is null)
+        {
+            return Results.Json(new { code = "order.forbidden" }, statusCode: StatusCodes.Status401Unauthorized);
+        }
+
+        var result = await idempotency.RunOnceAsync(
+            $"order.pay:{user.RequireUserId()}:{orderId}",
+            Read(http),
+            IdempotencyRetention,
+            () => handler.HandleAsync(orderId, email, ct),
+            ct,
+            inFlight: InFlightPolicy.Reject).ConfigureAwait(false);
+
+        if (!result.Found)
+        {
+            return Results.NotFound(new { code = "order.not_found" });
+        }
+
+        return Results.Ok(new
+        {
+            orderId = result.OrderId,
+            orderNumber = result.OrderNumber,
+            grandTotalRupiah = result.GrandTotalRupiah,
+            paymentRedirectUrl = result.PaymentRedirectUrl?.ToString(),
+            paymentQrisPayload = result.PaymentQrisPayload,
+            paymentUnavailable = result.PaymentUnavailable,
+        });
     }
 
     private static async Task<IResult> CheckoutAsync(

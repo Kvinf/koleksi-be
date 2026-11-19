@@ -209,6 +209,39 @@ public sealed class ListingRepositoryTests : DynamoTestBase
     }
 
     [DynamoLocalFact]
+    public async Task One_unreadable_listing_row_is_left_out_and_does_not_fail_the_seller_page()
+    {
+        // A listing row whose timestamp is not in the stored format made ToDomain throw, and that took the seller's
+        // whole dashboard down with a 500. The bad row is skipped (and logged); the good listing still loads.
+        var good = Fixtures.ActiveListing("Kartu Koleksi Baik Terbaca Lengkap Edisi Satu");
+        await Table.Listings.AddAsync(good, Ct);
+
+        var bad = Fixtures.ActiveListing("Kartu Koleksi Rusak Tidak Terbaca Edisi Dua");
+        await Table.Listings.AddAsync(bad, Ct);
+        await Table.Client.UpdateItemAsync(
+            new Amazon.DynamoDBv2.Model.UpdateItemRequest
+            {
+                TableName = Table.TableName,
+                Key = new Dictionary<string, Amazon.DynamoDBv2.Model.AttributeValue>
+                {
+                    ["pk"] = new() { S = $"LISTING#{bad.Id}" },
+                    ["sk"] = new() { S = "#META" },
+                },
+                UpdateExpression = "SET createdAt = :t",
+                ExpressionAttributeValues = new Dictionary<string, Amazon.DynamoDBv2.Model.AttributeValue>
+                {
+                    [":t"] = new() { S = "2026-11-12T06:26:17.855Z" },
+                },
+            },
+            Ct);
+
+        var page = await Table.Listings.ListBySellerAsync(Fixtures.SellerId, status: null, cursor: null, limit: 20, Ct);
+
+        page.Items.Select(item => item.Id).ShouldContain(good.Id);
+        page.Items.Select(item => item.Id).ShouldNotContain(bad.Id);
+    }
+
+    [DynamoLocalFact]
     public async Task A_page_is_filled_even_when_other_rows_sit_between_the_listings()
     {
         // A filter runs after Limit, so one query can come back short while more listings lie

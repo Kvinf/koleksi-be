@@ -109,6 +109,8 @@ public class KoleksiApiFactory : WebApplicationFactory<Program>
 
     public FakeBountyModerationStore BountyReports { get; }
 
+    public FakeStoreVerificationRepository StoreVerifications { get; } = new();
+
     public FakeConversationRepository Conversations { get; } = new();
 
     public FakeOrderRepository Orders { get; } = new();
@@ -116,6 +118,8 @@ public class KoleksiApiFactory : WebApplicationFactory<Program>
     public FakeCartRepository Cart { get; } = new();
 
     public FakeWatchlistRepository Watchlist { get; }
+
+    public FakeNotificationRepository Notifications { get; } = new();
 
     public FakePaymentGateway Payments { get; } = new();
 
@@ -133,6 +137,10 @@ public class KoleksiApiFactory : WebApplicationFactory<Program>
     public FakePayoutRepository Payouts => Orders.Payouts;
 
     public FakeAccountStandingRepository Standings { get; } = new();
+
+    public FakeAccountAliasStore Aliases { get; } = new();
+
+    public FakeBanAppealRepository BanAppeals { get; } = new();
 
     /// <summary>What the back office wrote for disputes (notes, notices, refunds), as the public site reads it.</summary>
     public FakeCaseStore Cases { get; } = new();
@@ -297,6 +305,9 @@ public class KoleksiApiFactory : WebApplicationFactory<Program>
         Replace<IPayoutRepository>(services, Orders.Payouts);
         Replace<ICaseStore>(services, Cases);
         Replace<IAccountStandingRepository>(services, Standings);
+        Replace<IAccountAliasStore>(services, Aliases);
+        Replace<IBanAppealRepository>(services, BanAppeals);
+        Replace<IStoreVerificationRepository>(services, StoreVerifications);
         Replace<IDeliveryTracker>(services, Courier);
         services.AddSingleton<IDeliveryWebhookProvider>(DeliveryWebhook);
         Replace<IEscrowPayout>(services, PayoutProvider);
@@ -304,6 +315,7 @@ public class KoleksiApiFactory : WebApplicationFactory<Program>
         Replace<IShippingClaimStore>(services, ShippingClaims);
         Replace<ICartRepository>(services, Cart);
         Replace<IWatchlistRepository>(services, Watchlist);
+        Replace<INotificationRepository>(services, Notifications);
 
         // Pushes are recorded rather than sent: there is no WebSocket API behind a test host.
         Replace<IRealtimeBroadcaster>(services, Realtime);

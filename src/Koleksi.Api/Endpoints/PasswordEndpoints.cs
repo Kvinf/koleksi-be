@@ -1,4 +1,5 @@
 using Koleksi.Application.Abstractions;
+using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.AspNetCore.RateLimiting;
 
 namespace Koleksi.Api.Endpoints;
@@ -67,6 +68,14 @@ internal static class PasswordEndpoints
             .RequireRateLimiting(RateLimitPolicies.PasswordChange)
             .WithName("ChangePassword");
         signedIn.MapGet("/status", StatusAsync).WithName("PasswordStatus");
+
+        // Adding a password to a Google account: send the emailed code, then confirm it.
+        signedIn.MapPost("/enable", EnableAsync)
+            .RequireRateLimiting(RateLimitPolicies.PasswordChange)
+            .WithName("EnablePassword");
+        signedIn.MapPost("/enable/confirm", ConfirmEnableAsync)
+            .RequireRateLimiting(RateLimitPolicies.PasswordChange)
+            .WithName("ConfirmEnablePassword");
 
         return app;
     }
@@ -168,7 +177,7 @@ internal static class PasswordEndpoints
     }
 
     private static async Task<IResult> StatusAsync(
-        IIdentityService identity, HttpRequest http, CancellationToken ct)
+        IIdentityService identity, IAccountAliasStore aliases, ICurrentUser user, HttpRequest http, CancellationToken ct)
     {
         if (BearerToken.Read(http) is not { Length: > 0 } accessToken)
         {
@@ -176,7 +185,132 @@ internal static class PasswordEndpoints
         }
 
         var canChange = await identity.CanChangePasswordAsync(accessToken, ct).ConfigureAwait(false);
-        return Results.Ok(new { canChange });
+
+        // A Google account that has no password account yet may add one.
+        var canSetUp = !canChange
+            && await aliases.FindSignInIdAsync(user.RequireUserId(), ct).ConfigureAwait(false) is null;
+
+        return Results.Ok(new { canChange, canSetUp });
+    }
+
+    /// <summary>The password account added to a Google account is named after it, so the two steps need no stored state.</summary>
+    private static string PasswordAccountName(string userId) => $"pw-{userId}";
+
+    private static async Task<IResult> EnableAsync(
+        EnablePasswordRequest request,
+        IIdentityService identity,
+        IAccountAliasStore aliases,
+        ICurrentUser user,
+        HttpRequest http,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (BearerToken.Read(http) is not { Length: > 0 } accessToken)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (!PasswordLengthAcceptable(request.NewPassword))
+        {
+            return Failure("auth.password_too_weak");
+        }
+
+        var userId = user.RequireUserId();
+
+        // Only a Google account that has no password account yet. An account that already has a password changes it
+        // from the Security card instead.
+        if (await identity.CanChangePasswordAsync(accessToken, ct).ConfigureAwait(false)
+            || await aliases.FindSignInIdAsync(userId, ct).ConfigureAwait(false) is not null)
+        {
+            return Failure("auth.password_already_set");
+        }
+
+        var email = await identity.GetEmailAsync(accessToken, ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            return Failure("auth.invalid_details");
+        }
+
+        var username = PasswordAccountName(userId);
+        var outcome = await identity
+            .RegisterPasswordForGoogleAccountAsync(username, email, request.NewPassword!, ct)
+            .ConfigureAwait(false);
+
+        if (outcome.Succeeded)
+        {
+            return Results.Ok(new { sent = true });
+        }
+
+        // An earlier attempt left an unconfirmed account behind: send its code again. It keeps the password chosen
+        // then, so the next step says so.
+        if (outcome.FailureCode == "auth.username_taken")
+        {
+            return await identity.ResendConfirmationCodeAsync(username, ct).ConfigureAwait(false)
+                ? Results.Ok(new { sent = true, resumed = true })
+                : Failure("auth.password_already_set");
+        }
+
+        return Failure(outcome.FailureCode);
+    }
+
+    private static async Task<IResult> ConfirmEnableAsync(
+        ConfirmEnablePasswordRequest request,
+        IIdentityService identity,
+        IAccountAliasStore aliases,
+        ICurrentUser user,
+        HttpRequest http,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (BearerToken.Read(http) is not { Length: > 0 } accessToken)
+        {
+            return Results.Unauthorized();
+        }
+
+        var code = request.Code?.Trim();
+        if (string.IsNullOrEmpty(code))
+        {
+            return Failure("auth.code_invalid");
+        }
+
+        if (!PasswordLengthAcceptable(request.NewPassword))
+        {
+            return Failure("auth.password_too_weak");
+        }
+
+        var userId = user.RequireUserId();
+        var email = await identity.GetEmailAsync(accessToken, ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            return Failure("auth.invalid_details");
+        }
+
+        // Single use, like every code here, so deliberately not idempotency-wrapped. An account that is already
+        // confirmed (the first attempt got this far and stopped) simply carries on to the sign-in below.
+        var confirmed = await identity.ConfirmSignUpAsync(PasswordAccountName(userId), code, ct).ConfigureAwait(false);
+        if (!confirmed.Succeeded && confirmed.FailureCode != "auth.already_confirmed")
+        {
+            return Failure(confirmed.FailureCode);
+        }
+
+        // Proof the person holds the password they just chose, and the way to learn the new account's id.
+        var session = await identity.SignInAsync(email, request.NewPassword!, ct).ConfigureAwait(false);
+        if (session is null)
+        {
+            return Failure("auth.password_setup_mismatch");
+        }
+
+        var signInId = new JsonWebTokenHandler().ReadJsonWebToken(session.AccessToken).GetClaim("sub").Value;
+        if (session.RefreshToken is { Length: > 0 } refreshToken)
+        {
+            await identity.SignOutAsync(refreshToken, ct).ConfigureAwait(false);
+        }
+
+        return await aliases.LinkAsync(signInId, userId, ct).ConfigureAwait(false)
+            ? Results.NoContent()
+            : Failure("auth.password_setup_conflict");
     }
 
     private static bool PasswordLengthAcceptable(string? password) =>
@@ -193,4 +327,8 @@ internal static class PasswordEndpoints
     private sealed record ResetPasswordRequest(string? Email, string? Code, string? NewPassword);
 
     private sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
+
+    private sealed record EnablePasswordRequest(string? NewPassword);
+
+    private sealed record ConfirmEnablePasswordRequest(string? Code, string? NewPassword);
 }

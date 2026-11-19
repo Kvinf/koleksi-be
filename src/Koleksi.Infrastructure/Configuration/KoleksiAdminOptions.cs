@@ -27,6 +27,12 @@ public sealed class KoleksiAdminOptions
     public DynamoOptions Dynamo { get; init; } = new();
 
     /// <summary>
+    /// The private bucket that holds identity and store-verification documents. The admin API only ever signs short read
+    /// links into it. Empty means "not configured": the review screen then says documents are unavailable.
+    /// </summary>
+    public string PrivateBucket { get; init; } = string.Empty;
+
+    /// <summary>
     /// The shared secret the admin web tier sends as <c>X-Koleksi-Admin-Internal</c>. Required on a deployed stage: with
     /// it the API answers only the web tier, so a stolen staff token used from anywhere else still gets nothing.
     /// </summary>

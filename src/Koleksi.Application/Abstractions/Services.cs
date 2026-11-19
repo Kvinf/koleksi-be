@@ -93,6 +93,19 @@ public interface IMediaStorage
 }
 
 /// <summary>
+/// Reads private documents (identity and store verification) for staff. Separate from <see cref="IMediaStorage"/> on purpose:
+/// the public API uploads and never reads these, and only the admin API holds permission to read them.
+/// </summary>
+public interface IPrivateDocumentLinks
+{
+    /// <summary>
+    /// A link that reads one private document for <paramref name="lifetime"/>, or <c>null</c> when the key is not a private-document
+    /// key. A key of any other kind is never signed.
+    /// </summary>
+    Task<Uri?> CreateReadUrlAsync(string storageKey, TimeSpan lifetime, CancellationToken ct);
+}
+
+/// <summary>
 /// Which of a listing photo's three uploaded sizes a URL should point at — see
 /// <see cref="IMediaStorage.CreatePhotoUploadGrantSetAsync"/> for where the three come from.
 /// </summary>
@@ -134,6 +147,12 @@ public enum MediaPurpose
 
     /// <summary>A Dicari (bounty) reference photo. Stored like a listing photo: one key prefix, three sizes.</summary>
     BountyPhoto = 5,
+
+    /// <summary>
+    /// A document a store submits to be verified. Private like <see cref="IdentityDocument"/>: a separate bucket the CDN cannot
+    /// reach, read only by staff through a short-lived link (<see cref="IPrivateDocumentLinks"/>).
+    /// </summary>
+    StoreDocument = 6,
 }
 
 /// <summary>A grant to upload exactly one object.</summary>

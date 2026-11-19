@@ -215,6 +215,28 @@ public sealed class SweepHandlerTests
     }
 
     [Fact]
+    public async Task A_sold_auction_leaves_one_history_row_each_for_the_winner_and_the_seller_even_if_announced_twice()
+    {
+        var h = new Harness();
+        var lot = h.SeedAuction(TimeSpan.FromHours(1), bidRupiah: 1_200_000);
+        h.Clock.Advance(TimeSpan.FromHours(2));
+
+        await h.Close.RunAsync(new SweepBudget(), CancellationToken.None);
+        var closed = (await h.Auctions.FindAsync(lot.Id, CancellationToken.None))!;
+        await h.Announcer.AnnounceAsync(closed, CancellationToken.None);
+
+        var won = h.Notifications.For(TestData.BidderId).ShouldHaveSingleItem();
+        won.Kind.ShouldBe(Koleksi.Domain.Notifications.NotificationKind.AuctionWon);
+        won.SubjectId.ShouldBe(lot.Id);
+        won.AmountRupiah.ShouldBe(1_200_000);
+        won.Href.ShouldBe($"/lelang/{Slug.From(lot.Listing.Title)}-{lot.Id}");
+
+        var sold = h.Notifications.For(TestData.SellerId).ShouldHaveSingleItem();
+        sold.Kind.ShouldBe(Koleksi.Domain.Notifications.NotificationKind.AuctionSold);
+        sold.Actor.ShouldBeNull("the seller's notice never names the winner");
+    }
+
+    [Fact]
     public async Task What_goes_to_the_public_topic_and_to_the_seller_never_names_the_winner()
     {
         var h = new Harness();
@@ -530,8 +552,13 @@ public sealed class SweepHandlerTests
 
         public FakeListingHoldStore Holds { get; }
 
+        public FakeNotificationRepository Notifications { get; } = new();
+
         public AuctionCloseAnnouncer Announcer => new(
-            Listings, SearchIndex, Realtime, NullLogger<AuctionCloseAnnouncer>.Instance);
+            Listings, SearchIndex, Realtime,
+            new Koleksi.Application.Features.Notifications.NotificationWriter(
+                Notifications, Clock, NullLogger<Koleksi.Application.Features.Notifications.NotificationWriter>.Instance),
+            NullLogger<AuctionCloseAnnouncer>.Instance);
 
         public CloseDueAuctionsHandler Close => new(
             Auctions, Announcer, Clock, NullLogger<CloseDueAuctionsHandler>.Instance);

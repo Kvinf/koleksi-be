@@ -25,9 +25,9 @@ internal sealed partial class BannedAccountMiddleware(RequestDelegate next)
 {
     private static readonly HashSet<string> SafeMethods = new(StringComparer.OrdinalIgnoreCase) { "GET", "HEAD", "OPTIONS" };
 
-    /// <summary>What a banned account may still do: leave, and finish orders that already exist.</summary>
+    /// <summary>What a banned account may still do: leave, finish orders that already exist, and appeal the ban.</summary>
     [GeneratedRegex(
-        @"^/api/(auth/(logout|refresh)|realtime/tickets|orders/[^/]+/(shipment|release|dispute|cancel|review))/?$",
+        @"^/api/(auth/(logout|refresh)|realtime/tickets|profile/ban-appeal|orders/[^/]+/(shipment|release|dispute|cancel|review))/?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: 200)]
     private static partial Regex StillAllowed();

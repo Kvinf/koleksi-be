@@ -1,5 +1,7 @@
 using Koleksi.Application.Abstractions;
+using Koleksi.Application.Features.Notifications;
 using Koleksi.Domain.Common;
+using Koleksi.Domain.Notifications;
 using Koleksi.Domain.Offers;
 using Microsoft.Extensions.Logging;
 
@@ -15,7 +17,11 @@ namespace Koleksi.Application.Features.Offers;
 /// the transition is already saved, and a missed push is repaired by the client's next
 /// reconnect or page load.
 /// </remarks>
-public sealed partial class OfferNotifier(IRealtimeBroadcaster realtime, ILogger<OfferNotifier> logger)
+public sealed partial class OfferNotifier(
+    IRealtimeBroadcaster realtime,
+    IListingRepository listings,
+    NotificationWriter notificationWriter,
+    ILogger<OfferNotifier> logger)
 {
     public const string OfferEvent = "offer";
 
@@ -25,6 +31,23 @@ public sealed partial class OfferNotifier(IRealtimeBroadcaster realtime, ILogger
         ArgumentNullException.ThrowIfNull(offer);
 
         var recipientId = offer.PartyOf(actorId) == OfferParty.Buyer ? offer.SellerId : offer.BuyerId;
+
+        // The history row is written before the push, so a page that re-reads the bell on the push finds it.
+        if (NotificationRules.IsOfferNews(offer.PartyOf(actorId) == OfferParty.Buyer ? OfferParty.Seller : OfferParty.Buyer, offer.Status))
+        {
+            string? title = null;
+            try
+            {
+                title = (await listings.FindAsync(offer.ListingId, ct).ConfigureAwait(false))?.Title;
+            }
+            catch (Exception failure) when (failure is not OperationCanceledException)
+            {
+                // The row still says who and how much; only the item's name is missing.
+                LogTitleReadFailed(logger, offer.Id, failure);
+            }
+
+            await notificationWriter.OfferAsync(offer, actorId, title, ct).ConfigureAwait(false);
+        }
 
         try
         {
@@ -37,6 +60,11 @@ public sealed partial class OfferNotifier(IRealtimeBroadcaster realtime, ILogger
             LogNotifyFailed(logger, offer.Id, failure);
         }
     }
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Offer {OfferId} was saved, but reading its listing title for the notification failed.")]
+    private static partial void LogTitleReadFailed(ILogger logger, string offerId, Exception exception);
 
     [LoggerMessage(
         Level = LogLevel.Warning,

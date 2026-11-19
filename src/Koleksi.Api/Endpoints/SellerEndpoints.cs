@@ -38,7 +38,31 @@ internal static class SellerEndpoints
         own.MapGet("", GetOwnAsync).WithName("GetOwnPublicProfile");
         own.MapPut("", UpdateOwnAsync).WithName("UpdateOwnPublicProfile");
 
+        // The caller's own store-verification application. Authenticated by the fallback policy; the store is the caller's account.
+        var verification = app.MapGroup("/api/profile/store-verification").WithTags("Profile");
+        verification.MapGet("", GetMyVerificationAsync).WithName("GetMyStoreVerification");
+        verification.MapPost("", ApplyForVerificationAsync).WithName("ApplyForStoreVerification");
+
+        // The caller's own ban appeal. A banned account may file it: BannedAccountMiddleware lets this path through.
+        var appeal = app.MapGroup("/api/profile/ban-appeal").WithTags("Profile");
+        appeal.MapGet("", GetMyBanAppealAsync).WithName("GetMyBanAppeal");
+        appeal.MapPost("", FileBanAppealAsync).WithName("FileBanAppeal");
+
         return app;
+    }
+
+    private static async Task<IResult> GetMyBanAppealAsync(Koleksi.Application.Features.Standing.GetMyBanAppealHandler handler, CancellationToken ct) =>
+        Results.Ok(await handler.HandleAsync(ct).ConfigureAwait(false));
+
+    private static async Task<IResult> FileBanAppealAsync(
+        Koleksi.Application.Features.Standing.FileBanAppealRequest request,
+        Koleksi.Application.Features.Standing.FileBanAppealHandler handler,
+        HttpRequest http,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        return Results.Ok(await handler.HandleAsync(request, IdempotencyHeader.Read(http), ct).ConfigureAwait(false));
     }
 
     private static async Task<IResult> GetStorefrontAsync(
@@ -59,6 +83,7 @@ internal static class SellerEndpoints
             view.MemberSince,
             view.AvatarUrl,
             view.ContactVerified,
+            view.StoreVerified,
             view.ActiveListingCount,
             view.SoldCount,
             rating = new
@@ -111,6 +136,20 @@ internal static class SellerEndpoints
 
         MarkPubliclyCacheable(context);
         return Results.Ok(new { items = page.Items, nextCursor = page.NextCursor });
+    }
+
+    private static async Task<IResult> GetMyVerificationAsync(Koleksi.Application.Features.Stores.GetMyStoreVerificationHandler handler, CancellationToken ct) =>
+        Results.Ok(await handler.HandleAsync(ct).ConfigureAwait(false));
+
+    private static async Task<IResult> ApplyForVerificationAsync(
+        Koleksi.Application.Features.Stores.ApplyForStoreVerificationRequest request,
+        Koleksi.Application.Features.Stores.ApplyForStoreVerificationHandler handler,
+        HttpRequest http,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        return Results.Ok(await handler.HandleAsync(request, IdempotencyHeader.Read(http), ct).ConfigureAwait(false));
     }
 
     private static async Task<IResult> GetOwnAsync(GetOwnPublicProfileHandler handler, CancellationToken ct) =>

@@ -519,6 +519,28 @@ internal static class DynamoTable
     /// </remarks>
     public static string PublicProfileSk() => "#PUBLIC";
 
+    /// <summary>A store's verification application: one row in its owner's partition.</summary>
+    public static string StoreVerificationSk() => "#STOREVERIF";
+
+    /// <summary>
+    /// The staff queue of applications in one state, in <see cref="AuctionEndIndex"/> under a prefix nothing else uses. One
+    /// partition per state on purpose: staff read a state newest first, and each holds at most one row per store.
+    /// </summary>
+    public static string StoreVerificationQueuePkValue(string status) => "STOREVERIF#" + Require(status);
+
+    public static string StoreVerificationQueueSkValue(DateTimeOffset at, string userId) =>
+        $"{FormatInstant(at)}#{Require(userId)}";
+
+    /// <summary>A ban appeal: one row per ban, in the banned person's partition, named by when the ban started.</summary>
+    public static string BanAppealSk(long bannedAtUnixSeconds) =>
+        "BANAPPEAL#" + bannedAtUnixSeconds.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>The staff queue of appeals, open or decided, in AuctionEndIndex under a prefix nothing else uses.</summary>
+    public static string BanAppealQueuePkValue(bool open) => open ? "BANAPPEAL#OPEN" : "BANAPPEAL#DECIDED";
+
+    public static string BanAppealQueueSkValue(DateTimeOffset at, string appealId) =>
+        $"{FormatInstant(at)}#{Require(appealId)}";
+
     /// <summary>
     /// The row that makes a handle belong to exactly one account.
     /// </summary>
@@ -627,6 +649,18 @@ internal static class DynamoTable
     public static string WatchlistItemSk(string listingId) => "LISTING#" + Require(listingId);
 
     public static string WatchlistItemSkPrefix() => "LISTING#";
+
+    // ─── Notifications ──────────────────────────────────────────────────────────
+
+    /// <summary>Partition holding one person's notification history — one row per notification.</summary>
+    /// <remarks>
+    /// Its own prefix, so listing the bell never pages through anything else, and a person's rows can
+    /// only ever be read under their own id (the id comes from the token, never from the request).
+    /// </remarks>
+    public static string NotificationPk(string userId) => "NOTIF#" + Require(userId);
+
+    /// <summary>The notification's own time-ordered id, so a reverse key read is newest first.</summary>
+    public static string NotificationSk(string notificationId) => Require(notificationId);
 
     // ─── Encoding ───────────────────────────────────────────────────────────────
 

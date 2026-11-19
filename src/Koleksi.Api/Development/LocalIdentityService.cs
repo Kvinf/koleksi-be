@@ -94,6 +94,11 @@ internal sealed partial class LocalIdentityService(
         return IssueSession(account);
     }
 
+    // The local stub has no Google accounts to hold an address, so adding a password is a plain registration.
+    public Task<RegistrationOutcome> RegisterPasswordForGoogleAccountAsync(
+        string username, string email, string password, CancellationToken ct) =>
+        RegisterAsync(username, email, password, ct);
+
     public async Task<RegistrationOutcome> RegisterAsync(
         string username, string email, string password, CancellationToken ct)
     {

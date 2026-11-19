@@ -24,6 +24,17 @@ public interface IIdentityService
     Task<RegistrationOutcome> RegisterAsync(
         string username, string email, string password, CancellationToken ct);
 
+    /// <summary>
+    /// Registers a password account for an address that a Google account already holds, so its owner can also sign in
+    /// with a password and an emailed code. The account starts unconfirmed, exactly like <see cref="RegisterAsync"/>.
+    /// </summary>
+    /// <remarks>
+    /// The caller must already have proven it is that Google account's owner; nothing here checks. Tying the new
+    /// account to the marketplace account is <see cref="IAccountAliasStore"/>'s job, after the code is confirmed.
+    /// </remarks>
+    Task<RegistrationOutcome> RegisterPasswordForGoogleAccountAsync(
+        string username, string email, string password, CancellationToken ct);
+
     /// <summary>Exchanges a refresh token for a fresh access token.</summary>
     Task<AuthenticatedSession?> RefreshAsync(string refreshToken, string username, CancellationToken ct);
 

@@ -1,4 +1,5 @@
 using Koleksi.Application.Abstractions;
+using Koleksi.Application.Features.Notifications;
 using Koleksi.Application.Features.Sellers;
 using Koleksi.Domain.Catalog;
 using Koleksi.Domain.Common;
@@ -24,6 +25,7 @@ public sealed partial class StartConversationHandler(
     ICurrentUser currentUser,
     IClock clock,
     PublicIdentityResolver identities,
+    NotificationWriter notificationWriter,
     ILogger<StartConversationHandler> logger)
 {
     public async Task<SendMessageResult> HandleAsync(StartConversationCommand command, CancellationToken ct)
@@ -70,6 +72,7 @@ public sealed partial class StartConversationHandler(
         await conversations.AppendAsync(conversation, message, ct).ConfigureAwait(false);
         await ChatEvents.NotifyRecipientAsync(realtime, conversation, buyerId, ex => LogNotifyFailed(logger, conversation.Id, ex), ct)
             .ConfigureAwait(false);
+        await notificationWriter.ChatAsync(conversation, buyerId, message.Body, ct).ConfigureAwait(false);
 
         return new SendMessageResult(Found: true, conversation.Id, message.Id);
     }
@@ -90,6 +93,7 @@ public sealed partial class SendMessageHandler(
     IRealtimeBroadcaster realtime,
     ICurrentUser currentUser,
     IClock clock,
+    NotificationWriter notificationWriter,
     ILogger<SendMessageHandler> logger)
 {
     public async Task<SendMessageResult> HandleAsync(string conversationId, string? body, CancellationToken ct)
@@ -109,6 +113,7 @@ public sealed partial class SendMessageHandler(
         await conversations.AppendAsync(conversation, message, ct).ConfigureAwait(false);
         await ChatEvents.NotifyRecipientAsync(realtime, conversation, userId, ex => LogNotifyFailed(logger, conversation.Id, ex), ct)
             .ConfigureAwait(false);
+        await notificationWriter.ChatAsync(conversation, userId, message.Body, ct).ConfigureAwait(false);
 
         return new SendMessageResult(Found: true, conversation.Id, message.Id);
     }

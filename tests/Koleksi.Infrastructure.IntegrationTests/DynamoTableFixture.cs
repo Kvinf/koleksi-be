@@ -42,6 +42,8 @@ public sealed class DynamoTableFixture : IAsyncLifetime
 
     public IBountyRepository Bounties { get; private set; } = null!;
 
+    public IStoreVerificationRepository StoreVerifications { get; private set; } = null!;
+
     public IOrderRepository Orders { get; private set; } = null!;
 
     public IConversationRepository Conversations { get; private set; } = null!;
@@ -97,10 +99,11 @@ public sealed class DynamoTableFixture : IAsyncLifetime
 
         var options = new DynamoOptions { TableName = TableName, ServiceUrl = DynamoLocal.ServiceUrl };
 
-        Listings = new DynamoListingRepository(_client, options);
+        Listings = new DynamoListingRepository(_client, options, NullLogger<DynamoListingRepository>.Instance);
         Auctions = new DynamoAuctionRepository(_client, options);
         Offers = new DynamoOfferRepository(_client, options);
         Bounties = new DynamoBountyRepository(_client, options);
+        StoreVerifications = new DynamoStoreVerificationRepository(_client, options);
         Orders = new DynamoOrderRepository(_client, options);
         Conversations = new DynamoConversationRepository(_client, options);
         ShippingClaims = new DynamoShippingClaimStore(_client, options);

@@ -118,8 +118,23 @@ internal sealed partial class CognitoIdentityService(
         }
     }
 
-    public async Task<RegistrationOutcome> RegisterAsync(
-        string username, string email, string password, CancellationToken ct)
+    public Task<RegistrationOutcome> RegisterAsync(
+        string username, string email, string password, CancellationToken ct) =>
+        SignUpAsync(username, email, password, clientMetadata: null, ct);
+
+    public Task<RegistrationOutcome> RegisterPasswordForGoogleAccountAsync(
+        string username, string email, string password, CancellationToken ct) =>
+        // The marker the pre-sign-up trigger (koleksi-infra/lambda/pre-signup) reads to let an address held only by a
+        // Google account have a password account too. It is not a credential: see the trigger.
+        SignUpAsync(
+            username,
+            email,
+            password,
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["purpose"] = "password-for-google" },
+            ct);
+
+    private async Task<RegistrationOutcome> SignUpAsync(
+        string username, string email, string password, Dictionary<string, string>? clientMetadata, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(username);
         ArgumentException.ThrowIfNullOrWhiteSpace(email);
@@ -137,6 +152,7 @@ internal sealed partial class CognitoIdentityService(
                     [
                         new AttributeType { Name = "email", Value = email },
                     ],
+                    ClientMetadata = clientMetadata,
                 },
                 ct).ConfigureAwait(false);
 

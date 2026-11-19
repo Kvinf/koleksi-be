@@ -1,4 +1,5 @@
 using Koleksi.Application.Abstractions;
+using Koleksi.Application.Features.Notifications;
 using Koleksi.Application.Features.Sweeps;
 using Koleksi.Domain.Auctions;
 using Koleksi.Domain.Common;
@@ -27,6 +28,7 @@ public sealed partial class AuctionCloseAnnouncer(
     IListingRepository listings,
     IListingSearchIndex searchIndex,
     IRealtimeBroadcaster realtime,
+    NotificationWriter notificationWriter,
     ILogger<AuctionCloseAnnouncer> logger)
 {
     /// <summary>Private signal to the winner: pay now.</summary>
@@ -90,6 +92,10 @@ public sealed partial class AuctionCloseAnnouncer(
 
         // Each goes to one person's private channel and carries only what that person is already
         // entitled to: the lot, the price, the link. The seller's notice does not name the winner.
+        // The history rows go first, so a page that re-reads the bell on the push finds them.
+        await notificationWriter.AuctionClosedAsync(
+            winnerId, auction.SellerId, auction.ListingId, title, auction.CurrentPrice.Rupiah, notice.Path, ct).ConfigureAwait(false);
+
         await PublishAsync(RealtimeTopics.User(winnerId), WonEvent, notice, auction.ListingId, ct).ConfigureAwait(false);
         await PublishAsync(RealtimeTopics.User(auction.SellerId), SoldEvent, notice, auction.ListingId, ct).ConfigureAwait(false);
     }

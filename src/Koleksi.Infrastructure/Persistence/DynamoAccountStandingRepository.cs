@@ -2,6 +2,7 @@ using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
 using Koleksi.Application.Abstractions;
 using Koleksi.Application.Features.Standing;
+using Koleksi.Domain.Admin;
 using Koleksi.Domain.Users;
 
 namespace Koleksi.Infrastructure.Persistence;
@@ -72,6 +73,41 @@ internal sealed class DynamoAccountStandingRepository(IAmazonDynamoDB dynamo, Dy
             await dynamo.PutItemAsync(request, ct).ConfigureAwait(false);
         }
         catch (ConditionalCheckFailedException)
+        {
+            throw new ConcurrencyConflictException($"Standing of '{standing.UserId}' changed since it was read.");
+        }
+    }
+
+    public async Task SaveWithAuditAsync(AccountStanding standing, long expectedVersion, AuditEntry audit, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(standing);
+        ArgumentNullException.ThrowIfNull(audit);
+
+        // A staff action only changes a record that exists, so the version condition is always the "equals" form.
+        var writes = new List<TransactWriteItem>
+        {
+            new()
+            {
+                Put = new Put
+                {
+                    TableName = options.TableName,
+                    Item = ToItem(standing),
+                    ConditionExpression = "#v = :expected",
+                    ExpressionAttributeNames = new Dictionary<string, string>(StringComparer.Ordinal) { ["#v"] = VersionAttr },
+                    ExpressionAttributeValues = new Dictionary<string, AttributeValue>(StringComparer.Ordinal)
+                    {
+                        [":expected"] = Attr.N(expectedVersion),
+                    },
+                },
+            },
+        };
+        writes.AddRange(AuditItems.For(audit, options.TableName));
+
+        try
+        {
+            await dynamo.TransactWriteItemsAsync(new TransactWriteItemsRequest { TransactItems = writes }, ct).ConfigureAwait(false);
+        }
+        catch (TransactionCanceledException cancelled) when (DynamoTransactionConflicts.IsConflict(cancelled))
         {
             throw new ConcurrencyConflictException($"Standing of '{standing.UserId}' changed since it was read.");
         }

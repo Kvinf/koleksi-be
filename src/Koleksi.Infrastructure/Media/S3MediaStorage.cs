@@ -230,9 +230,9 @@ internal sealed class S3MediaStorage(IAmazonS3 s3, MediaOptions options) : IMedi
         // Identity documents have no public URL by construction. Reaching this with one
         // means a caller is about to publish a KTP scan, so it fails rather than returning
         // a URL that would only 403 later — and only after the key had been rendered.
-        if (purpose == MediaPurpose.IdentityDocument)
+        if (purpose is MediaPurpose.IdentityDocument or MediaPurpose.StoreDocument)
         {
-            throw new InvalidOperationException("Identity documents are never served publicly.");
+            throw new InvalidOperationException("Private documents are never served publicly.");
         }
 
         // Every other purpose's key already names one real object; only a listing photo's
@@ -255,10 +255,9 @@ internal sealed class S3MediaStorage(IAmazonS3 s3, MediaOptions options) : IMedi
         _ => throw new ArgumentOutOfRangeException(nameof(size)),
     };
 
-    private string BucketFor(MediaPurpose purpose) => purpose == MediaPurpose.IdentityDocument
+    private string BucketFor(MediaPurpose purpose) => purpose is MediaPurpose.IdentityDocument or MediaPurpose.StoreDocument
         ? options.PrivateBucket
         : options.PublicBucket;
-
     /// <summary>
     /// Mints the object key.
     /// </summary>
@@ -289,6 +288,7 @@ internal sealed class S3MediaStorage(IAmazonS3 s3, MediaOptions options) : IMedi
             "reviews" => MediaPurpose.ReviewPhoto,
             "identity" => MediaPurpose.IdentityDocument,
             "bounties" => MediaPurpose.BountyPhoto,
+            "storedocs" => MediaPurpose.StoreDocument,
             _ => null,
         };
 

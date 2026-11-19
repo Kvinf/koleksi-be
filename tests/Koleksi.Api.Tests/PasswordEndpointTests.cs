@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Koleksi.Api.Tests.Fakes;
+using Koleksi.Application.Abstractions;
 using Shouldly;
 
 namespace Koleksi.Api.Tests;
@@ -270,6 +271,69 @@ public sealed class PasswordEndpointTests(KoleksiApiFactory factory) : IClassFix
 
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
         (await response.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe("auth.password_too_weak");
+    }
+
+    [Fact]
+    public async Task A_google_account_without_a_password_is_offered_one_and_sent_a_code()
+    {
+        factory.Identity.NextCanChangePassword = false;
+
+        try
+        {
+            using var client = factory.CreateClientAs("01JBPASSWORDEEEEEEEEEEEEEE", "akun.google.dua");
+
+            using var status = await client.GetAsync("/api/auth/password/status");
+            (await status.ReadJsonAsync()).GetProperty("canSetUp").GetBoolean().ShouldBeTrue();
+
+            using var response = await client.PostAsJsonAsync("/api/auth/password/enable", new { newPassword = StrongPassword });
+
+            response.StatusCode.ShouldBe(HttpStatusCode.OK);
+            (await response.ReadJsonAsync()).GetProperty("sent").GetBoolean().ShouldBeTrue();
+            factory.Identity.GooglePasswordAccounts.ShouldContain(a =>
+                a.Username == "pw-01JBPASSWORDEEEEEEEEEEEEEE" && a.Email == FakeIdentityService.KnownEmail && a.Password == StrongPassword);
+        }
+        finally
+        {
+            factory.Identity.NextCanChangePassword = true;
+        }
+    }
+
+    [Fact]
+    public async Task An_account_that_already_has_a_password_is_not_offered_one_again()
+    {
+        using var client = factory.CreateClientAs("01JBPASSWORDHHHHHHHHHHHHHH", "sudah.punya.sandi");
+
+        using var status = await client.GetAsync("/api/auth/password/status");
+        (await status.ReadJsonAsync()).GetProperty("canSetUp").GetBoolean().ShouldBeFalse();
+
+        using var response = await client.PostAsJsonAsync("/api/auth/password/enable", new { newPassword = StrongPassword });
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await response.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe("auth.password_already_set");
+    }
+
+    [Fact]
+    public async Task Adding_a_password_rejects_one_too_short_and_a_wrong_code()
+    {
+        factory.Identity.NextCanChangePassword = false;
+        factory.Identity.NextConfirmation = ConfirmOutcome.Failed("auth.code_invalid");
+
+        try
+        {
+            using var client = factory.CreateClientAs("01JBPASSWORDGGGGGGGGGGGGGG", "akun.google.tiga");
+
+            using var weak = await client.PostAsJsonAsync("/api/auth/password/enable", new { newPassword = "Ab1!" });
+            weak.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+            (await weak.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe("auth.password_too_weak");
+
+            using var wrong = await client.PostAsJsonAsync("/api/auth/password/enable/confirm", new { code = "000000", newPassword = StrongPassword });
+            wrong.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+            (await wrong.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe("auth.code_invalid");
+        }
+        finally
+        {
+            factory.Identity.NextCanChangePassword = true;
+            factory.Identity.NextConfirmation = ConfirmOutcome.Success;
+        }
     }
 
     [Fact]

@@ -69,6 +69,9 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IOfferRepository, DynamoOfferRepository>();
         services.AddSingleton<IBountyRepository, DynamoBountyRepository>();
         services.AddSingleton<IBountyModerationStore, DynamoBountyModerationStore>();
+        services.AddSingleton<IStoreVerificationRepository, DynamoStoreVerificationRepository>();
+        services.AddSingleton<IAccountAliasStore, DynamoAccountAliasStore>();
+        services.AddSingleton<IBanAppealRepository, DynamoBanAppealRepository>();
         services.AddSingleton<IConversationRepository, DynamoConversationRepository>();
         services.AddSingleton<IOrderRepository, DynamoOrderRepository>();
         services.AddSingleton<IOrderSweepBackfill, DynamoOrderRepository>();
@@ -80,6 +83,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IShippingClaimStore, DynamoShippingClaimStore>();
         services.AddSingleton<ICartRepository, DynamoCartRepository>();
         services.AddSingleton<IWatchlistRepository, DynamoWatchlistRepository>();
+        services.AddSingleton<INotificationRepository, DynamoNotificationRepository>();
         services.AddSingleton<DynamoListingSearchIndex>();
         services.AddSingleton<IListingSearchIndex>(sp => sp.GetRequiredService<DynamoListingSearchIndex>());
         services.AddSingleton<IListingSuggestionIndex>(sp => sp.GetRequiredService<DynamoListingSearchIndex>());
@@ -118,6 +122,12 @@ public static class InfrastructureServiceCollectionExtensions
         });
 
         services.AddSingleton<IIdentityService, CognitoIdentityService>();
+
+        services.AddHttpClient(PaymentGateway.HttpClientName, client =>
+        {
+            // Well inside the API Lambda's 25 s timeout: a slow DOKU must fail the checkout, not the Lambda.
+            client.Timeout = TimeSpan.FromSeconds(10);
+        });
 
         services.AddSingleton<PaymentSecret>();
         services.AddSingleton<IPaymentGateway, PaymentGateway>();
@@ -165,6 +175,25 @@ public static class InfrastructureServiceCollectionExtensions
         // Reported Dicari: the Dicari are read through the public repository, and the moderation store is the admin site's writer.
         services.AddSingleton<IBountyRepository, DynamoBountyRepository>();
         services.AddSingleton<IBountyModerationStore, DynamoBountyModerationStore>();
+        services.AddSingleton<IStoreVerificationRepository, DynamoStoreVerificationRepository>();
+
+        // Ban appeals: staff decide them, and reversing one lifts the account's ban.
+        services.AddSingleton<IBanAppealRepository, DynamoBanAppealRepository>();
+        services.AddSingleton<IAccountStandingRepository, DynamoAccountStandingRepository>();
+
+        // Store verification: the repository holds the applications; the S3 client only signs short read links to their documents.
+        services.AddSingleton<IAmazonS3>(_ =>
+        {
+            var config = Bounded(new AmazonS3Config(), S3CallTimeout);
+            if (!string.IsNullOrWhiteSpace(options.Region))
+            {
+                config.RegionEndpoint = RegionEndpoint.GetBySystemName(options.Region);
+            }
+
+            return new AmazonS3Client(config);
+        });
+        services.AddSingleton<IPrivateDocumentLinks>(provider =>
+            new S3PrivateDocumentLinks(provider.GetRequiredService<IAmazonS3>(), options.PrivateBucket));
 
         // No payment gateway exists, so no refund sender moves money. The development switch picks the stand-in that says so differently.
         if (options.Simulators.Enabled)
