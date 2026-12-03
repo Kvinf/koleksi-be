@@ -293,7 +293,7 @@ public sealed class OrderEndpointTests(KoleksiApiFactory factory) : IClassFixtur
             var text = await response.ReadTextAsync();
             ShouldCarryNoAccountIdentity(text);
 
-            var row = System.Text.Json.JsonDocument.Parse(text).RootElement.GetProperty("items")
+            var row = System.Text.Json.JsonElement.Parse(text).GetProperty("items")
                 .EnumerateArray().Single(item => item.GetProperty("id").GetString() == order.Id);
             row.GetProperty("viewerRole").GetString().ShouldBe(role);
             row.GetProperty("buyerHandle").GetString().ShouldBe(buyerHandle);
@@ -308,7 +308,7 @@ public sealed class OrderEndpointTests(KoleksiApiFactory factory) : IClassFixtur
             var text = await response.ReadTextAsync();
             ShouldCarryNoAccountIdentity(text);
 
-            var body = System.Text.Json.JsonDocument.Parse(text).RootElement;
+            var body = System.Text.Json.JsonElement.Parse(text);
             body.GetProperty("viewerRole").GetString().ShouldBe(role);
             body.GetProperty("order").GetProperty("viewerRole").GetString().ShouldBe(role);
             body.GetProperty("order").GetProperty("buyerHandle").GetString().ShouldBe(buyerHandle);
