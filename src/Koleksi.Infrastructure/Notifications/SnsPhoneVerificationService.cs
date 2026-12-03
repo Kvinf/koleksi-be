@@ -49,7 +49,7 @@ internal sealed partial class SnsPhoneVerificationService(
                 new PublishRequest
                 {
                     PhoneNumber = normalized,
-                    Message = $"Kode verifikasi Koleksi.id: {code}. Berlaku 5 menit.",
+                    Message = $"Kode verifikasi Crade: {code}. Berlaku 5 menit.",
 
                     // Transactional, not marketing — SNS throttles and prices the two
                     // differently, and a verification code delivered slowly is useless.

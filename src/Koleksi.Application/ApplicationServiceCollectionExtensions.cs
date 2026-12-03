@@ -54,6 +54,8 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<UpdateListingHandler>();
         services.AddScoped<ArchiveListingHandler>();
         services.AddScoped<PublishListingHandler>();
+        services.AddScoped<Koleksi.Application.Features.Sellers.SellerGate>();
+        services.AddScoped<Koleksi.Application.Features.Sellers.CheckBankAccountNameHandler>();
 
         services.AddScoped<MakeOfferHandler>();
         services.AddScoped<AcceptOfferHandler>();
@@ -80,6 +82,7 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<ListConversationsHandler>();
         services.AddScoped<MarkConversationReadHandler>();
 
+        services.AddScoped<CourierScreen>();
         services.AddScoped<CheckoutHandler>();
         services.AddScoped<ConfirmOrderPaymentHandler>();
         services.AddScoped<MarkOrderShippedHandler>();
@@ -179,7 +182,15 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<Features.Admin.ApproveStoreVerificationHandler>();
         services.AddScoped<Features.Admin.RejectStoreVerificationHandler>();
         services.AddScoped<Features.Admin.RevokeStoreVerificationHandler>();
+
+        // Identity verification, staff side: the gate on selling waits for these decisions.
+        services.AddScoped<Features.Admin.ListIdChecksHandler>();
+        services.AddScoped<Features.Admin.GetIdDocumentLinkHandler>();
+        services.AddScoped<Features.Admin.ApproveIdVerificationHandler>();
+        services.AddScoped<Features.Admin.RejectIdVerificationHandler>();
         services.AddScoped<Features.Admin.ListAppealsHandler>();
+        services.AddScoped<Features.Admin.ListPayoutsHandler>();
+        services.AddScoped<Features.Admin.RetryPayoutHandler>();
         services.AddScoped<Features.Admin.GetAppealHandler>();
         services.AddScoped<Features.Admin.DecideAppealHandler>();
         services.AddScoped<Features.Admin.ActOnAccountStandingHandler>();

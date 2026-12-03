@@ -41,10 +41,15 @@ internal static class OrderEndpoints
         group.MapPost("/checkout", CheckoutAsync)
             .RequireRateLimiting(RateLimitPolicies.Checkout)
             .WithName("Checkout");
+        group.MapGet("/courier-options", CourierOptionsAsync)
+            .RequireRateLimiting(RateLimitPolicies.Checkout)
+            .WithName("CourierOptions");
         group.MapGet("/mine", ListMyOrdersAsync).WithName("ListMyOrders");
         group.MapGet("/selling", ListMySalesAsync).WithName("ListMySales");
         group.MapGet("/{orderId}", GetOrderAsync).WithName("GetOrder");
         group.MapPost("/{orderId}/shipment", MarkShippedAsync).WithName("MarkOrderShipped");
+        group.MapGet("/{orderId}/tracking", GetTrackingAsync).WithName("GetOrderTracking");
+        group.MapGet("/{orderId}/label", GetLabelAsync).WithName("GetOrderLabel");
         group.MapPost("/{orderId}/release", ConfirmDeliveryAsync).WithName("ConfirmOrderDelivery");
         group.MapPost("/{orderId}/dispute", OpenDisputeAsync).WithName("OpenOrderDispute");
         group.MapPost("/{orderId}/cancel", CancelOrderAsync).WithName("CancelOrder");
@@ -68,6 +73,11 @@ internal static class OrderEndpoints
         HttpRequest http,
         CancellationToken ct)
     {
+        if (Require(http, out var payKey) is { } missingPayKey)
+        {
+            return missingPayKey;
+        }
+
         // Resolved from the caller's own bearer token, never trusted from the body (see CheckoutAsync).
         var bearerToken = BearerToken.Read(http);
         var email = bearerToken is null ? null : await identity.GetEmailAsync(bearerToken, ct).ConfigureAwait(false);
@@ -78,7 +88,7 @@ internal static class OrderEndpoints
 
         var result = await idempotency.RunOnceAsync(
             $"order.pay:{user.RequireUserId()}:{orderId}",
-            Read(http),
+            payKey,
             IdempotencyRetention,
             () => handler.HandleAsync(orderId, email, ct),
             ct,
@@ -100,6 +110,85 @@ internal static class OrderEndpoints
         });
     }
 
+    /// <summary>
+    /// Which couriers serve the seller of a listing to a postal code, so the buyer is only offered ones that can ship.
+    /// <c>couriers: null</c> means nothing is known and every courier stays on offer.
+    /// </summary>
+    private static async Task<IResult> CourierOptionsAsync(
+        string? listingId, string? postalCode, int? quantity, string? lines,
+        IListingRepository listings, CourierScreen screen, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(listingId) || string.IsNullOrWhiteSpace(postalCode)
+            || postalCode.Trim().Length > ShippingAddressInput.MaxPostalCodeLength)
+        {
+            return Results.BadRequest(new { code = "checkout.invalid_details" });
+        }
+
+        var listing = await listings.FindAsync(listingId, ct).ConfigureAwait(false);
+        if (listing is null)
+        {
+            return Results.NotFound(new { code = "listing.not_found" });
+        }
+
+        var offered = await screen.AvailableAsync(listing.SellerId, postalCode, ct).ConfigureAwait(false);
+
+        // The parcel being priced: this listing and quantity, or (for a cart shop) every "id:quantity" in `lines` that is
+        // this seller's. The weight and value come from the stored listings, never from the request.
+        var wanted = ParseLines(lines) ?? [(listing.Id, Math.Clamp(quantity ?? 1, 1, IListingHoldStore.MaxQuantityPerOrder))];
+        long grams = 0;
+        long value = 0;
+        foreach (var (wantedId, wantedQuantity) in wanted)
+        {
+            var line = string.Equals(wantedId, listing.Id, StringComparison.Ordinal)
+                ? listing
+                : await listings.FindAsync(wantedId, ct).ConfigureAwait(false);
+            if (line is null || !string.Equals(line.SellerId, listing.SellerId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            grams += (long)line.WeightGrams * wantedQuantity;
+            value += line.Price.Rupiah * wantedQuantity;
+        }
+
+        var quotes = grams is > 0 and <= int.MaxValue
+            ? await screen.QuoteAsync(listing.SellerId, postalCode, (int)grams, value, ct).ConfigureAwait(false)
+            : null;
+
+        return Results.Ok(new
+        {
+            couriers = offered?.Order(StringComparer.Ordinal).ToArray(),
+            pricedForGrams = grams,
+            quotes = quotes?.ToDictionary(
+                pair => pair.Key,
+                pair => new { pair.Value.ServiceName, pair.Value.CostRupiah, pair.Value.EstimatedDays },
+                StringComparer.Ordinal),
+        });
+    }
+
+    /// <summary>"id:2,id:1" as pairs; <c>null</c> when absent or malformed. At most the cart's own item limit.</summary>
+    private static List<(string ListingId, int Quantity)>? ParseLines(string? lines)
+    {
+        if (string.IsNullOrWhiteSpace(lines) || lines.Length > 1_000)
+        {
+            return null;
+        }
+
+        var parsed = new List<(string, int)>();
+        foreach (var part in lines.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Take(20))
+        {
+            var pair = part.Split(':', 2);
+            if (pair.Length != 2 || pair[0].Length == 0 || !int.TryParse(pair[1], out var count) || count < 1)
+            {
+                return null;
+            }
+
+            parsed.Add((pair[0], Math.Min(count, IListingHoldStore.MaxQuantityPerOrder)));
+        }
+
+        return parsed.Count == 0 ? null : parsed;
+    }
+
     private static async Task<IResult> CheckoutAsync(
         CheckoutRequest request,
         CheckoutHandler handler,
@@ -110,6 +199,11 @@ internal static class OrderEndpoints
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        if (Require(http, out var checkoutKey) is { } missingKey)
+        {
+            return missingKey;
+        }
 
         if (!Enum.TryParse<CheckoutSource>(request.Source, ignoreCase: false, out var source))
         {
@@ -147,7 +241,7 @@ internal static class OrderEndpoints
         // create a second order: the same key replays the first result. No key, no protection.
         var result = await idempotency.RunOnceAsync(
             $"order.checkout:{user.RequireUserId()}",
-            Read(http),
+            checkoutKey,
             IdempotencyRetention,
             () => handler.HandleAsync(command, ct),
             ct,
@@ -178,6 +272,7 @@ internal static class OrderEndpoints
         IOrderRepository orders,
         PublicIdentityResolver identities,
         IDeliveryTracker tracker,
+        IShipmentBooker booker,
         IMediaStorage media,
         CancellationToken ct)
     {
@@ -202,7 +297,105 @@ internal static class OrderEndpoints
         // same derivation, just returned instead of applied. It is also on the order itself,
         // so a row and its detail read alike.
         var handles = await HandlesAsync(identities, [order], ct).ConfigureAwait(false);
-        return Results.Ok(new { order = ToOrderDetail(order, viewerRole, handles, tracker.IsConfigured, media), viewerRole });
+        var bookable = booker.IsConfigured && booker.Supports(order.Courier.CourierCode);
+        return Results.Ok(new { order = ToOrderDetail(order, viewerRole, handles, tracker.IsConfigured, media, bookable), viewerRole });
+    }
+
+    /// <summary>Bounds on what a courier's free text can make us send on: a history is short and each note shorter.</summary>
+    private const int MaxTrackingEvents = 50;
+
+    private const int MaxTrackingNoteLength = 300;
+
+    /// <summary>
+    /// The parcel's journey, read live from the booking service. Both parties may read it; anyone else gets the same
+    /// <c>404</c> a missing order gets. A shipment with no booking behind it (the seller typed the waybill) has no history here.
+    /// </summary>
+    private static async Task<IResult> GetTrackingAsync(
+        string orderId, ICurrentUser user, IOrderRepository orders, IShipmentBooker booker, CancellationToken ct)
+    {
+        var order = await orders.FindAsync(orderId, ct).ConfigureAwait(false);
+        if (order is null || RoleOf(order, user.RequireUserId()) is null)
+        {
+            return Results.NotFound(new { code = "order.not_found" });
+        }
+
+        var providerOrderId = order.Shipment?.ProviderOrderId;
+        if (string.IsNullOrWhiteSpace(providerOrderId) || !booker.IsConfigured)
+        {
+            return Results.Ok(new { available = false });
+        }
+
+        try
+        {
+            var tracking = await booker.GetTrackingAsync(providerOrderId, ct).ConfigureAwait(false);
+            if (tracking is null)
+            {
+                return Results.Ok(new { available = false });
+            }
+
+            return Results.Ok(new
+            {
+                available = true,
+                status = tracking.Status,
+                link = tracking.TrackingLink is { } link && Uri.TryCreate(link, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
+                    ? link
+                    : null,
+                history = tracking.History
+                    .TakeLast(MaxTrackingEvents)
+                    .Select(step => new
+                    {
+                        status = step.Status,
+                        note = step.Note is { Length: > MaxTrackingNoteLength } note ? note[..MaxTrackingNoteLength] : step.Note,
+                        at = step.At,
+                    }),
+            });
+        }
+        catch (ShipmentBookingException failure)
+        {
+            // The booking service is down or refused: say so and let the page keep working without the timeline.
+            return Results.Json(new { code = failure.Code }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+
+    /// <summary>
+    /// A link to the courier's printable label (PDF), for the seller only. <c>url</c> is <c>null</c> when the booking service has
+    /// none to give (its plan may not include labels, or the waybill was typed), and the page then prints its own label.
+    /// </summary>
+    private static async Task<IResult> GetLabelAsync(
+        string orderId, ICurrentUser user, IOrderRepository orders, IShipmentBooker booker, CancellationToken ct)
+    {
+        var order = await orders.FindAsync(orderId, ct).ConfigureAwait(false);
+        var callerId = user.RequireUserId();
+        if (order is null || RoleOf(order, callerId) is null)
+        {
+            return Results.NotFound(new { code = "order.not_found" });
+        }
+
+        if (!string.Equals(order.SellerId, callerId, StringComparison.Ordinal))
+        {
+            return Results.Json(new { code = "order.forbidden" }, statusCode: StatusCodes.Status403Forbidden);
+        }
+
+        var providerOrderId = order.Shipment?.ProviderOrderId;
+        if (order.Shipment is null)
+        {
+            return Results.Json(new { code = "order.not_shipped" }, statusCode: StatusCodes.Status409Conflict);
+        }
+
+        if (string.IsNullOrWhiteSpace(providerOrderId) || !booker.IsConfigured)
+        {
+            return Results.Ok(new { url = (string?)null });
+        }
+
+        try
+        {
+            return Results.Ok(new { url = await booker.GetLabelUrlAsync(providerOrderId, ct).ConfigureAwait(false) });
+        }
+        catch (ShipmentBookingException)
+        {
+            // An outage must not stop a seller printing: no PDF link, so the page falls back to its own label.
+            return Results.Ok(new { url = (string?)null });
+        }
     }
 
     private static async Task<IResult> ListMyOrdersAsync(
@@ -244,16 +437,21 @@ internal static class OrderEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        if (string.IsNullOrWhiteSpace(request.PackedParcelPhotoKey) || string.IsNullOrWhiteSpace(request.TrackingLabelPhotoKey))
+        // The packed-parcel photo is always required. The label photo is required with a typed waybill: the handler checks it,
+        // because a booked shipment has no label to photograph yet.
+        if (string.IsNullOrWhiteSpace(request.PackedParcelPhotoKey))
         {
             return Results.BadRequest(new { code = "shipment.proof_required" });
         }
 
         // The waybill's length rules (too short, too long) are the domain's, raised by
         // Shipment.Create with their own codes; a blank one is simply "too short".
+        var pickup = request.Pickup is { } typed
+            ? new PickupAddressInput(typed.ContactName ?? "", typed.Phone ?? "", typed.Line ?? "", typed.City ?? "", typed.Province, typed.PostalCode ?? "")
+            : null;
         var command = new MarkOrderShippedCommand(
             orderId, request.TrackingNumber, request.PackedParcelPhotoKey,
-            request.TrackingLabelPhotoKey, request.ShippedOn);
+            request.TrackingLabelPhotoKey, request.ShippedOn, request.WeightGrams, request.PickupAddressId, pickup);
 
         var outcome = await idempotency.RunOnceAsync(
             $"order.ship:{user.RequireUserId()}:{orderId}",
@@ -263,7 +461,10 @@ internal static class OrderEndpoints
             ct,
             inFlight: InFlightPolicy.Reject,
             fingerprint: RequestFingerprint.Of(
-                request.TrackingNumber, request.PackedParcelPhotoKey, request.TrackingLabelPhotoKey, request.ShippedOn)).ConfigureAwait(false);
+                request.TrackingNumber, request.PackedParcelPhotoKey, request.TrackingLabelPhotoKey, request.ShippedOn,
+                request.WeightGrams, request.PickupAddressId,
+                request.Pickup?.ContactName, request.Pickup?.Phone, request.Pickup?.Line, request.Pickup?.City,
+                request.Pickup?.Province, request.Pickup?.PostalCode)).ConfigureAwait(false);
 
         return outcome.Found
             ? Results.Ok(new { escrowState = outcome.EscrowState.ToString() })
@@ -426,7 +627,8 @@ internal static class OrderEndpoints
     }
 
     private static object ToOrderDetail(
-        Order order, string viewerRole, IReadOnlyDictionary<string, PublicProfile> handles, bool courierTracking, IMediaStorage media) => new
+        Order order, string viewerRole, IReadOnlyDictionary<string, PublicProfile> handles, bool courierTracking, IMediaStorage media,
+        bool courierBookable = false) => new
     {
         order.Id,
         order.OrderNumber,
@@ -449,6 +651,7 @@ internal static class OrderEndpoints
             order.Courier.ServiceName,
             costRupiah = order.Courier.Cost.Rupiah,
             order.Courier.EstimatedDays,
+            order.Courier.PricedForGrams,
         },
         itemsTotalRupiah = order.ItemsTotal.Rupiah,
         shippingTotalRupiah = order.ShippingTotal.Rupiah,
@@ -470,9 +673,16 @@ internal static class OrderEndpoints
         bountyCode = order.BountyId is null ? null : Koleksi.Domain.Bounties.BountyCode.For(order.BountyId),
         courierTracking,
 
+        // Whether we can book this order's courier for the seller (then the ship form asks for a weight, not a waybill).
+        // Only the order page's own read says so; the lists and a cancel answer false.
+        courierBookable,
+
         // What the seller will receive when escrow releases. Only the seller needs it; the buyer's view omits it.
         sellerPayoutRupiah = string.Equals(viewerRole, "seller", StringComparison.Ordinal) ? order.SellerPayout.Rupiah : (long?)null,
         trackingNumber = order.Shipment?.TrackingNumber,
+
+        // Whether a booking stands behind the shipment, so the page can offer the parcel's history.
+        trackable = !string.IsNullOrWhiteSpace(order.Shipment?.ProviderOrderId),
         disputeOpen = order.Dispute is { Resolution: null },
 
         // A paid order that has not shipped cannot be disputed until this moment (the seller's time to ship). Null once it
@@ -491,8 +701,14 @@ internal static class OrderEndpoints
     private sealed record CheckoutRequest(
         string Source, string ReferenceId, ShippingAddressRequest? ShipTo, string CourierCode, int? Quantity = null);
 
+    /// <summary>A blank <c>TrackingNumber</c> asks for the courier to be booked, which needs <c>WeightGrams</c>.</summary>
     private sealed record MarkShippedRequest(
-        string TrackingNumber, string PackedParcelPhotoKey, string TrackingLabelPhotoKey, DateOnly ShippedOn);
+        string? TrackingNumber, string PackedParcelPhotoKey, string? TrackingLabelPhotoKey, DateOnly ShippedOn, int? WeightGrams = null,
+        string? PickupAddressId = null, PickupAddressRequest? Pickup = null);
+
+    /// <summary>A pickup address typed for one shipment. Every field is validated by the domain, not trusted.</summary>
+    private sealed record PickupAddressRequest(
+        string? ContactName, string? Phone, string? Line, string? City, string? Province, string? PostalCode);
 
     private sealed record OpenDisputeRequest(string? Reason);
 }

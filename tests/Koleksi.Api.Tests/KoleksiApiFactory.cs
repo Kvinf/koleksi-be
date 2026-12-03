@@ -40,6 +40,39 @@ namespace Koleksi.Api.Tests;
 /// </remarks>
 public class KoleksiApiFactory : WebApplicationFactory<Program>
 {
+    /// <summary>
+    /// Every client made here gets a fresh <c>Idempotency-Key</c> on the order-creating POSTs that now require one
+    /// (checkout, cart checkout, payment retry) unless the test set its own. A unique key per call keeps the old
+    /// "each request is a new request" behaviour. To exercise the missing-key refusal, send
+    /// <see cref="NoAutoKeyHeader"/> with the request.
+    /// </summary>
+    public new HttpClient CreateClient() => CreateDefaultClient(new AutoIdempotencyKeyHandler());
+
+    /// <summary>Header a test sets to stop <see cref="AutoIdempotencyKeyHandler"/> adding a key to that request.</summary>
+    public const string NoAutoKeyHeader = "X-Test-No-Auto-Key";
+
+    private sealed class AutoIdempotencyKeyHandler : DelegatingHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Headers.Remove(NoAutoKeyHeader))
+            {
+                return base.SendAsync(request, cancellationToken);
+            }
+
+            var path = request.RequestUri?.AbsolutePath ?? string.Empty;
+            var needsKey = request.Method == HttpMethod.Post
+                && (path is "/api/orders/checkout" or "/api/cart/checkout"
+                    || (path.StartsWith("/api/orders/", StringComparison.Ordinal) && path.EndsWith("/payment", StringComparison.Ordinal)));
+            if (needsKey && !request.Headers.Contains("Idempotency-Key"))
+            {
+                request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
+            }
+
+            return base.SendAsync(request, cancellationToken);
+        }
+    }
+
     public const string Region = "ap-southeast-3";
     public const string UserPoolId = "ap-southeast-3_koleksitest";
     public const string ClientId = "1testclient0koleksi";
@@ -147,9 +180,13 @@ public class KoleksiApiFactory : WebApplicationFactory<Program>
 
     public FakeDeliveryTracker Courier { get; } = new();
 
+    public FakeShipmentBooker Booker { get; } = new();
+
     public FakeDeliveryWebhookProvider DeliveryWebhook { get; } = new();
 
     public FakeEscrowPayout PayoutProvider { get; } = new();
+
+    public FakeBankNameLookup BankNames { get; } = new();
 
     public FakeRealtimeTicketStore RealtimeTickets { get; } = new();
 
@@ -309,8 +346,10 @@ public class KoleksiApiFactory : WebApplicationFactory<Program>
         Replace<IBanAppealRepository>(services, BanAppeals);
         Replace<IStoreVerificationRepository>(services, StoreVerifications);
         Replace<IDeliveryTracker>(services, Courier);
+        Replace<IShipmentBooker>(services, Booker);
         services.AddSingleton<IDeliveryWebhookProvider>(DeliveryWebhook);
         Replace<IEscrowPayout>(services, PayoutProvider);
+        Replace<Koleksi.Application.Features.Sellers.IBankNameLookup>(services, BankNames);
         Replace<IPaymentOrphanStore>(services, PaymentOrphans);
         Replace<IShippingClaimStore>(services, ShippingClaims);
         Replace<ICartRepository>(services, Cart);

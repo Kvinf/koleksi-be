@@ -71,7 +71,8 @@ internal static class ListingEndpoints
             request.ReservePriceRupiah,
             request.BuyoutPriceRupiah,
             request.Publish,
-            request.Stock);
+            request.Stock,
+            request.WeightGrams);
 
         // A double-tap on "Publish" — or a browser retrying a flaky POST — must not
         // create two listings out of one click.
@@ -84,7 +85,7 @@ internal static class ListingEndpoints
             fingerprint: RequestFingerprint.Of(
                 request.CategoryId, request.Title, request.PriceRupiah, request.Format, request.Condition, request.City,
                 request.Description, string.Join(',', (request.Photos ?? []).Select(p => p.StorageKey)), request.Publish,
-                request.Stock, request.AuctionDurationDays, request.ReservePriceRupiah, request.BuyoutPriceRupiah)).ConfigureAwait(false);
+                request.Stock, request.WeightGrams, request.AuctionDurationDays, request.ReservePriceRupiah, request.BuyoutPriceRupiah)).ConfigureAwait(false);
 
         return Results.Ok(new { listingId = result.ListingId, result.Published, result.CanonicalPath });
     }
@@ -127,7 +128,8 @@ internal static class ListingEndpoints
             request.ReservePriceRupiah,
             request.BuyoutPriceRupiah,
             request.Publish,
-            request.Stock);
+            request.Stock,
+            request.WeightGrams);
 
         // Same reasoning as CreateListingAsync: a double-tap on "Publish", or a browser
         // retrying a flaky PUT, must not double-apply this edit.
@@ -281,6 +283,7 @@ internal static class ListingEndpoints
                 AuctionEndsAt = auctionEndsAt,
                 BidCount = bidCount,
                 listing.Stock,
+                listing.WeightGrams,
                 StockAvailable = stockAvailable,
                 StockHeld = stockHeld,
                 listing.ViewCount,
@@ -374,6 +377,7 @@ internal static class ListingEndpoints
                 photo.Height,
             }),
             listing.Stock,
+            listing.WeightGrams,
             listing.AutoDeclineBelowPercent,
             listing.AuctionDurationDays,
             ReservePriceRupiah = listing.AuctionReservePrice?.Rupiah,
@@ -407,7 +411,8 @@ internal static class ListingEndpoints
         long? ReservePriceRupiah,
         long? BuyoutPriceRupiah,
         bool Publish,
-        int? Stock = null);
+        int? Stock = null,
+        int? WeightGrams = null);
 
     /// <summary>
     /// Same shape as <see cref="CreateListingRequest"/> — editing a draft fills in the same fields.
@@ -428,7 +433,8 @@ internal static class ListingEndpoints
         long? ReservePriceRupiah,
         long? BuyoutPriceRupiah,
         bool Publish,
-        int? Stock = null);
+        int? Stock = null,
+        int? WeightGrams = null);
 
     private sealed record PhotoRequest(string StorageKey, int Width, int Height);
 }

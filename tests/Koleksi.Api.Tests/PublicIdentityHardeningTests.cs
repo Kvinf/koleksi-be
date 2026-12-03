@@ -15,6 +15,8 @@ public sealed class PublicIdentityHardeningTests(KoleksiApiFactory factory) : IC
     private static string NewHandle() => "toko-" + Guid.NewGuid().ToString("N")[..8];
 
     [Theory]
+    [InlineData("Crade")]
+    [InlineData("CRADE resmi")]
     [InlineData("Koleksi Official")]
     [InlineData("Koleksi.id")]
     [InlineData("KOLEKSI")]

@@ -51,12 +51,14 @@ internal static class OrderItem
     private const string CourierServiceNameAttr = "serviceName";
     private const string CourierCostAttr = "cost";
     private const string CourierEstimatedDaysAttr = "estimatedDays";
+    private const string CourierPricedForGramsAttr = "pricedForGrams";
 
     // Shipment fields
     private const string ShipmentTrackingNumberAttr = "trackingNumber";
     private const string ShipmentPackedPhotoAttr = "packedParcelPhotoKey";
     private const string ShipmentLabelPhotoAttr = "trackingLabelPhotoKey";
     private const string ShipmentShippedOnAttr = "shippedOn";
+    private const string ShipmentProviderOrderIdAttr = "providerOrderId";
 
     // Dispute fields
     private const string DisputeReasonAttr = "reason";
@@ -260,30 +262,52 @@ internal static class OrderItem
             [CourierServiceNameAttr] = Attr.S(courier.ServiceName),
             [CourierCostAttr] = Attr.MoneyValue(courier.Cost),
             [CourierEstimatedDaysAttr] = Attr.N(courier.EstimatedDays),
+            [CourierPricedForGramsAttr] = Attr.N(courier.PricedForGrams),
         };
 
     private static CourierSelection CourierFromMap(Dictionary<string, AttributeValue> map) => new(
         map.GetString(CourierCodeAttr),
         map.GetString(CourierServiceNameAttr),
         map.GetMoney(CourierCostAttr),
-        map.GetInt(CourierEstimatedDaysAttr));
+        map.GetInt(CourierEstimatedDaysAttr),
 
-    private static Dictionary<string, AttributeValue> ShipmentToMap(Shipment shipment) =>
-        new(StringComparer.Ordinal)
+        // Absent on orders written before shipping was quoted by weight.
+        map.TryGetValue(CourierPricedForGramsAttr, out var pricedFor) && pricedFor.N is { } pricedText
+            ? int.Parse(pricedText, System.Globalization.CultureInfo.InvariantCulture)
+            : 0);
+
+    private static Dictionary<string, AttributeValue> ShipmentToMap(Shipment shipment)
+    {
+        var map = new Dictionary<string, AttributeValue>(StringComparer.Ordinal)
         {
             [CourierCodeAttr] = Attr.S(shipment.CourierCode),
             [ShipmentTrackingNumberAttr] = Attr.S(shipment.TrackingNumber),
             [ShipmentPackedPhotoAttr] = Attr.S(shipment.PackedParcelPhotoKey),
-            [ShipmentLabelPhotoAttr] = Attr.S(shipment.TrackingLabelPhotoKey),
             [ShipmentShippedOnAttr] = Attr.S(shipment.ShippedOn.ToString("yyyy-MM-dd")),
         };
+
+        // A booked shipment has no label photo (the waybill did not exist when the seller packed it): the attribute is absent.
+        if (!string.IsNullOrWhiteSpace(shipment.TrackingLabelPhotoKey))
+        {
+            map[ShipmentLabelPhotoAttr] = Attr.S(shipment.TrackingLabelPhotoKey);
+        }
+
+        // Only a booked shipment has the aggregator's order id; older and hand-typed shipments simply lack the attribute.
+        if (!string.IsNullOrWhiteSpace(shipment.ProviderOrderId))
+        {
+            map[ShipmentProviderOrderIdAttr] = Attr.S(shipment.ProviderOrderId);
+        }
+
+        return map;
+    }
 
     private static Shipment ShipmentFromMap(Dictionary<string, AttributeValue> map) => new(
         map.GetString(CourierCodeAttr),
         map.GetString(ShipmentTrackingNumberAttr),
         map.GetString(ShipmentPackedPhotoAttr),
-        map.GetString(ShipmentLabelPhotoAttr),
-        DateOnly.ParseExact(map.GetString(ShipmentShippedOnAttr), "yyyy-MM-dd"));
+        map.GetStringOrNull(ShipmentLabelPhotoAttr),
+        DateOnly.ParseExact(map.GetString(ShipmentShippedOnAttr), "yyyy-MM-dd"),
+        map.GetStringOrNull(ShipmentProviderOrderIdAttr));
 
     private static Dictionary<string, AttributeValue> DisputeToMap(Dispute dispute)
     {

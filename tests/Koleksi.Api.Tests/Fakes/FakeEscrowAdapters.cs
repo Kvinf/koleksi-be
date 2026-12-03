@@ -62,13 +62,40 @@ public sealed class FakePayoutRepository : FakeAdapter, IPayoutRepository
         }
     }
 
+    public List<Koleksi.Domain.Admin.AuditEntry> Audits { get; } = [];
+
+    public Task UpdateWithAuditAsync(Payout payout, long expectedVersion, Koleksi.Domain.Admin.AuditEntry audit, CancellationToken ct)
+    {
+        UpdateAsync(payout, expectedVersion, ct);
+        lock (_gate)
+        {
+            Audits.Add(audit);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<Payout>> ListByStatusAsync(PayoutStatus status, int limit, CancellationToken ct)
+    {
+        ThrowIfFailing();
+        lock (_gate)
+        {
+            IReadOnlyList<Payout> found = _payouts.Values
+                .Where(p => status is PayoutStatus.Pending or PayoutStatus.Processing
+                    ? p.Status is PayoutStatus.Pending or PayoutStatus.Processing
+                    : p.Status == status)
+                .OrderBy(p => p.NextAttemptAt).Take(limit).Select(Copy).ToList();
+            return Task.FromResult(found);
+        }
+    }
+
     public Task<IReadOnlyList<Payout>> ListDueAsync(DateTimeOffset asOf, int limit, CancellationToken ct)
     {
         ThrowIfFailing();
         lock (_gate)
         {
             IReadOnlyList<Payout> due = _payouts.Values
-                .Where(p => p.Status == PayoutStatus.Pending && p.NextAttemptAt <= asOf)
+                .Where(p => p.Status is PayoutStatus.Pending or PayoutStatus.Processing && p.NextAttemptAt <= asOf)
                 .OrderBy(p => p.NextAttemptAt).Take(limit).Select(Copy).ToList();
             return Task.FromResult(due);
         }
@@ -99,7 +126,7 @@ public sealed class FakePayoutRepository : FakeAdapter, IPayoutRepository
 
     private static Payout Copy(Payout p) => Payout.Rehydrate(
         p.OrderId, p.OrderNumber, p.SellerId, p.Amount, p.Fee, p.Status, p.CreatedAt, p.NextAttemptAt, p.PaidAt,
-        p.ProviderReference, p.Attempts, p.LastError, p.Version);
+        p.ProviderReference, p.Attempts, p.LastError, p.Version, p.TransferAttempt, p.Unconfirmed, p.Destination, p.StatusChecks);
 }
 
 /// <summary>An in-memory <see cref="IAccountStandingRepository"/> with the same version rules as storage.</summary>
@@ -196,12 +223,26 @@ public sealed class FakeEscrowPayout : IEscrowPayout
 {
     public PayoutResult NextResult { get; set; } = PayoutResult.Sent("fake-ref");
 
-    public List<(string OrderId, long AmountRupiah, BankAccount? Destination)> Sent { get; } = [];
+    /// <summary>What a status check answers.</summary>
+    public PayoutResult NextCheck { get; set; } = PayoutResult.NotFound;
 
-    public Task<PayoutResult> SendAsync(Payout payout, BankAccount? destination, CancellationToken ct)
+    /// <summary>When set, a send throws this (a lost connection) instead of answering.</summary>
+    public Exception? ThrowOnSend { get; set; }
+
+    public List<(string OrderId, long AmountRupiah, PayoutDestination Destination, string Reference)> Sent { get; } = [];
+
+    public List<string> Checked { get; } = [];
+
+    public Task<PayoutResult> SendAsync(Payout payout, PayoutDestination destination, CancellationToken ct)
     {
-        Sent.Add((payout.OrderId, payout.Amount.Rupiah, destination));
-        return Task.FromResult(NextResult);
+        Sent.Add((payout.OrderId, payout.Amount.Rupiah, destination, payout.TransferReference));
+        return ThrowOnSend is { } failure ? Task.FromException<PayoutResult>(failure) : Task.FromResult(NextResult);
+    }
+
+    public Task<PayoutResult> CheckAsync(Payout payout, CancellationToken ct)
+    {
+        Checked.Add(payout.TransferReference);
+        return Task.FromResult(NextCheck);
     }
 }
 
@@ -244,5 +285,73 @@ public sealed class FakeDeliveryWebhookProvider : IDeliveryWebhookProvider
         };
 
         return Task.FromResult<DeliveryNotification?>(new DeliveryNotification(parts[0], parts[1], state));
+    }
+}
+
+/// <summary>A courier-booking service whose answers a test sets. Off by default, as in a stage with no provider.</summary>
+public sealed class FakeShipmentBooker : IShipmentBooker
+{
+    public bool IsConfigured { get; set; }
+
+    /// <summary>Courier codes this booker refuses to ship with.</summary>
+    public HashSet<string> Unsupported { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>When set, booking fails with it.</summary>
+    public ShipmentBookingException? FailWith { get; set; }
+
+    public string Waybill { get; set; } = "BK0000000001";
+
+    public List<ShipmentBookingRequest> Requests { get; } = [];
+
+    public bool Supports(string courierCode) => !Unsupported.Contains(courierCode);
+
+    public Task<BookedShipment> BookAsync(ShipmentBookingRequest request, CancellationToken ct)
+    {
+        if (FailWith is { } failure)
+        {
+            throw failure;
+        }
+
+        Requests.Add(request);
+        return Task.FromResult(new BookedShipment($"bk-{request.Reference}", Waybill));
+    }
+
+    /// <summary>What the next tracking read returns; <c>null</c> means the booking is unknown.</summary>
+    public ShipmentTracking? Tracking { get; set; }
+
+    /// <summary>The label link the next label read returns; <c>null</c> means none is available.</summary>
+    public string? LabelUrl { get; set; }
+
+    public ShipmentBookingException? TrackingFailsWith { get; set; }
+
+    public Task<ShipmentTracking?> GetTrackingAsync(string providerOrderId, CancellationToken ct) =>
+        TrackingFailsWith is { } failure ? throw failure : Task.FromResult(Tracking);
+
+    public Task<string?> GetLabelUrlAsync(string providerOrderId, CancellationToken ct) => Task.FromResult(LabelUrl);
+}
+
+/// <summary>A bank name lookup that answers as a test says: the holder name per account number, "not found" for any other.</summary>
+public sealed class FakeBankNameLookup : Koleksi.Application.Features.Sellers.IBankNameLookup
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _holders = new();
+
+    /// <summary>When set, every lookup answers "no answer" (the bank was unreachable).</summary>
+    public bool Down { get => _down; set => _down = value; }
+
+    public int Calls => Volatile.Read(ref _calls);
+
+    private volatile bool _down;
+    private int _calls;
+
+    public void Holder(string accountNumber, string registeredName) => _holders[accountNumber] = registeredName;
+
+    public Task<Koleksi.Application.Features.Sellers.BankNameLookup> LookupAsync(
+        string bankCode, string accountNumber, string accountHolderName, CancellationToken ct)
+    {
+        Interlocked.Increment(ref _calls);
+        return Task.FromResult(
+            Down ? Koleksi.Application.Features.Sellers.BankNameLookup.Unavailable
+            : _holders.TryGetValue(accountNumber, out var name) ? Koleksi.Application.Features.Sellers.BankNameLookup.Found(name)
+            : Koleksi.Application.Features.Sellers.BankNameLookup.NotFound);
     }
 }

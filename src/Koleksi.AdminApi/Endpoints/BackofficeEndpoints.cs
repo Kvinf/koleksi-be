@@ -196,6 +196,40 @@ internal static class BackofficeEndpoints
             .RequireAuthorization(AdminCapabilities.StoreVerificationDecide)
             .RequireRateLimiting(AdminRateLimits.Write);
 
+        // Identity checks (the seller's KTP). The photo is private: opening it is its own audited call. A decision names the
+        // version staff read, so a seller who swapped the photo meanwhile cannot have the new one approved unseen.
+        group.MapGet("/id-checks", async ([FromQuery] string? status, ListIdChecksHandler handler, CancellationToken ct) =>
+                Results.Ok(await handler.HandleAsync(status, ct).ConfigureAwait(false)))
+            .RequireAuthorization(AdminCapabilities.IdVerificationRead);
+
+        group.MapPost("/id-checks/{userId}/document", async (string userId, GetIdDocumentLinkHandler handler, CancellationToken ct) =>
+                Results.Ok(await handler.HandleAsync(userId, ct).ConfigureAwait(false)))
+            .RequireAuthorization(AdminCapabilities.IdVerificationDocuments)
+            .RequireRateLimiting(AdminRateLimits.Write);
+
+        group.MapPost("/id-checks/{userId}/decision", async (
+                string userId,
+                [FromBody] IdCheckDecisionRequest body,
+                HttpRequest request,
+                ApproveIdVerificationHandler approve,
+                RejectIdVerificationHandler reject,
+                CancellationToken ct) =>
+            {
+                var key = IdempotencyHeader.Read(request);
+                if (body.Approve)
+                {
+                    await approve.HandleAsync(userId, body.Version, key, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await reject.HandleAsync(userId, body.Version, body.Reason, key, ct).ConfigureAwait(false);
+                }
+
+                return Results.NoContent();
+            })
+            .RequireAuthorization(AdminCapabilities.IdVerificationDecide)
+            .RequireRateLimiting(AdminRateLimits.Write);
+
         // Ban appeals. Reversing one lifts the account's ban.
         group.MapGet("/appeals", async ([FromQuery] string? status, ListAppealsHandler handler, CancellationToken ct) =>
                 Results.Ok(await handler.HandleAsync(status, ct).ConfigureAwait(false)))
@@ -216,6 +250,24 @@ internal static class BackofficeEndpoints
                 return Results.NoContent();
             })
             .RequireAuthorization(AdminCapabilities.AppealsDecide)
+            .RequireRateLimiting(AdminRateLimits.Write);
+
+        // Payouts: the queue by status, and putting one back in it. The provider is called by the public API's sweep, never here.
+        group.MapGet("/payouts", async ([FromQuery] string? status, ListPayoutsHandler handler, CancellationToken ct) =>
+                Results.Ok(await handler.HandleAsync(status, ct).ConfigureAwait(false)))
+            .RequireAuthorization(AdminCapabilities.PayoutsRead);
+
+        group.MapPost("/payouts/{orderId}/retry", async (
+                string orderId,
+                [FromBody] RetryPayoutRequest? body,
+                HttpRequest request,
+                RetryPayoutHandler handler,
+                CancellationToken ct) =>
+            {
+                await handler.HandleAsync(orderId, body, IdempotencyHeader.Read(request), ct).ConfigureAwait(false);
+                return Results.NoContent();
+            })
+            .RequireAuthorization(AdminCapabilities.PayoutsRetry)
             .RequireRateLimiting(AdminRateLimits.Write);
 
         // Accounts. Only "unban" is built; the other standing actions answer account.action_unavailable (409).

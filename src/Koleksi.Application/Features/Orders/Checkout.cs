@@ -6,6 +6,7 @@ using Koleksi.Domain.Catalog;
 using Koleksi.Domain.Common;
 using Koleksi.Domain.Offers;
 using Koleksi.Domain.Orders;
+using Koleksi.Domain.Users;
 
 namespace Koleksi.Application.Features.Orders;
 
@@ -49,6 +50,7 @@ public sealed class CheckoutHandler(
     IListingHoldStore holds,
     IPaymentGateway payments,
     AccountStandingService standing,
+    CourierScreen courierScreen,
     ICurrentUser currentUser,
     IClock clock)
 {
@@ -58,8 +60,11 @@ public sealed class CheckoutHandler(
 
         var buyerId = currentUser.RequireUserId();
 
-        var courier = FlatRateCouriers.Find(command.CourierCode)
-            ?? throw DomainException.For("order.invalid_courier", "Choose a courier from the list.");
+        // Refused early for a code we do not offer; the price itself is worked out below, once the weight is known.
+        if (FlatRateCouriers.Find(command.CourierCode) is null)
+        {
+            throw DomainException.For("order.invalid_courier", "Choose a courier from the list.");
+        }
 
         var resolved = await ResolveAsync(command, buyerId, ct).ConfigureAwait(false);
         if (resolved is null)
@@ -67,10 +72,17 @@ public sealed class CheckoutHandler(
             return CheckoutResult.NotFound;
         }
 
-        var (sellerId, line, spendingOffer, stock, source, dueAt, sourceReference, bountyId) = resolved;
+        var (sellerId, line, spendingOffer, stock, source, dueAt, sourceReference, bountyId, weightGrams) = resolved;
 
         // A banned seller cannot be bought from, whatever browse still shows.
         await standing.EnsureNotBannedAsync(sellerId, ct).ConfigureAwait(false);
+
+        // The courier must serve the seller's area to this address; the page already hides the ones that do not.
+        await courierScreen.EnsureAvailableAsync(sellerId, command.ShipTo.PostalCode, command.CourierCode, ct).ConfigureAwait(false);
+
+        // What the courier charges for this parcel on this route, quoted now; the flat table when no quote is available.
+        var courier = await courierScreen.PriceAsync(
+            sellerId, command.ShipTo.PostalCode, command.CourierCode, weightGrams, line.LineTotal.Rupiah, ct).ConfigureAwait(false);
 
         var shipTo = new ShippingAddress(
             command.ShipTo.RecipientName, command.ShipTo.Phone, command.ShipTo.Street,
@@ -195,7 +207,8 @@ public sealed class CheckoutHandler(
 
                 return new Resolved(
                     listing.SellerId, LineFor(listing, listing.Price, command.Quantity), null, listing.Stock,
-                    OrderSource.FixedPrice, clock.UtcNow + Order.PaymentWindow, null);
+                    OrderSource.FixedPrice, clock.UtcNow + Order.PaymentWindow, null,
+                    WeightGrams: listing.WeightGrams * command.Quantity);
             }
 
             case CheckoutSource.AcceptedOffer:
@@ -258,7 +271,8 @@ public sealed class CheckoutHandler(
                 return new Resolved(
                     offer.SellerId, LineFor(listing, offer.CurrentAmount, 1), offer, listing.Stock,
                     offer.Origin == OfferOrigin.Bounty ? OrderSource.BountyOffer : OrderSource.AcceptedOffer,
-                    clock.UtcNow + Order.PaymentWindow, offer.Id, offer.Origin == OfferOrigin.Bounty ? offer.BountyId : null);
+                    clock.UtcNow + Order.PaymentWindow, offer.Id, offer.Origin == OfferOrigin.Bounty ? offer.BountyId : null,
+                    listing.WeightGrams);
             }
 
             case CheckoutSource.AuctionWin:
@@ -287,7 +301,7 @@ public sealed class CheckoutHandler(
 
                 return new Resolved(
                     auction.SellerId, LineFor(listing, auction.CurrentPrice, 1), null, listing.Stock,
-                    OrderSource.AuctionWin, due, listing.Id);
+                    OrderSource.AuctionWin, due, listing.Id, WeightGrams: listing.WeightGrams);
             }
 
             default:
@@ -300,7 +314,7 @@ public sealed class CheckoutHandler(
 
     private sealed record Resolved(
         string SellerId, OrderLine Line, Offer? SpendingOffer, int Stock, OrderSource Source, DateTimeOffset DueAt,
-        string? SourceReference, string? BountyId = null);
+        string? SourceReference, string? BountyId = null, int WeightGrams = Listing.DefaultWeightGrams);
 }
 
 /// <param name="Source">Which price and seller this checkout resolves from.</param>
@@ -340,7 +354,12 @@ public sealed record ShippingAddressInput(
         && Within(Street, MaxStreetLength)
         && Within(City, MaxCityLength)
         && Within(Province, MaxCityLength)
-        && Within(PostalCode, MaxPostalCodeLength);
+        && IsPostalCode(PostalCode)
+        && DialablePhone.IsValid(Phone);
+
+    /// <summary>Indonesian postal codes are exactly five digits (same rule as a saved profile address).</summary>
+    private static bool IsPostalCode(string? value) =>
+        value is not null && value.Trim() is { Length: 5 } code && code.All(char.IsAsciiDigit);
 
     private static bool Within(string? value, int max) =>
         !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= max;

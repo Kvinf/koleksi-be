@@ -43,6 +43,11 @@ public readonly record struct Address(
     /// <param name="id">
     /// The existing address's id when editing, or <c>null</c>/blank to mint a new one.
     /// </param>
+    /// <param name="phoneUnchangedLegacy">
+    /// <c>true</c> only for a stored address whose phone predates the dialable-number rule and is being
+    /// re-saved byte for byte. It is kept so that an untouched row does not make the whole profile
+    /// unsavable; any new or edited phone is still checked.
+    /// </param>
     /// <param name="provinceOptional">
     /// <c>true</c> only for a row that was stored before provinces existed and is being
     /// re-saved unchanged in that respect. A blank province is then kept as <c>null</c>; a
@@ -58,7 +63,8 @@ public readonly record struct Address(
         string? province,
         string postalCode,
         bool isDefault,
-        bool provinceOptional = false)
+        bool provinceOptional = false,
+        bool phoneUnchangedLegacy = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(label);
         ArgumentException.ThrowIfNullOrWhiteSpace(recipientName);
@@ -83,6 +89,12 @@ public readonly record struct Address(
         {
             throw DomainException.For(
                 "profile.address_phone_too_long", $"Phone number exceeds {MaxPhoneLength} characters.");
+        }
+
+        if (!phoneUnchangedLegacy && !DialablePhone.IsValid(phone))
+        {
+            throw DomainException.For(
+                "profile.address_phone_invalid", "Phone number must be 8 to 15 digits, with an optional leading +.");
         }
 
         if (line.Trim().Length > MaxLineLength)

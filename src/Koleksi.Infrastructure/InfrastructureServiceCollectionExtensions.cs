@@ -58,6 +58,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton(options.Realtime);
         services.AddSingleton(options.Security);
         services.AddSingleton(options.Features);
+        services.AddSingleton<Koleksi.Application.Features.Sellers.ISellerGatePolicy, FeatureSellerGatePolicy>();
         services.AddSingleton<IAmazonDynamoDB>(_ => BuildDynamoClient(options.Dynamo, options.Region));
         services.AddSingleton<IAmazonS3>(_ => BuildS3Client(options));
         services.AddSingleton<IAmazonSecretsManager>(_ => BuildSecretsClient(options));
@@ -132,11 +133,33 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<PaymentSecret>();
         services.AddSingleton<IPaymentGateway, PaymentGateway>();
 
-        // Paying sellers out and learning that a parcel arrived are calls to outside providers. Payout shares
-        // the payment gateway's merchant configuration; courier tracking is a separate provider that has not
-        // been chosen. Both answer honestly "not configured" until their adapters exist (see each class), and
-        // the development host swaps in local simulators (Program.cs).
-        services.AddSingleton<IEscrowPayout, GatewayEscrowPayout>();
+        // Paying sellers out and learning that a parcel arrived are calls to outside providers. Payouts go through
+        // Kirim DOKU's sandbox when Payout:Provider says so (and PayoutOptions refuses any host but the sandbox);
+        // otherwise they wait, "not configured". Courier tracking has no provider chosen yet. The development host
+        // swaps in local simulators where no real provider is configured (Program.cs).
+        services.AddSingleton(options.Payout);
+        services.AddSingleton<IPayoutNotificationReader, DokuPayoutNotificationReader>();
+        if (options.Payout.IsDoku)
+        {
+            services.AddHttpClient(DokuDisbursement.HttpClientName, client =>
+            {
+                // Up to four calls (token, inquiry, transfer, status) can run inside one buyer request that releases
+                // escrow; 5 s each keeps the worst case under the API Lambda's 25 s timeout.
+                client.Timeout = TimeSpan.FromSeconds(5);
+            });
+            services.AddSingleton<IDokuPayoutCredentialSource, DokuPayoutSecret>();
+            services.AddSingleton<IEscrowPayout, DokuDisbursement>();
+
+            // The same adapter answers "who holds this account" (the inquiry a payout opens with), so a seller's name check
+            // and their payout go through one set of credentials and one token cache.
+            services.AddSingleton<Koleksi.Application.Features.Sellers.IBankNameLookup>(
+                provider => (DokuDisbursement)provider.GetRequiredService<IEscrowPayout>());
+        }
+        else
+        {
+            services.AddSingleton<IEscrowPayout, GatewayEscrowPayout>();
+            services.AddSingleton<Koleksi.Application.Features.Sellers.IBankNameLookup, UnavailableBankNameLookup>();
+        }
         AddDeliveryProvider(services, options.Delivery);
 
         return services;
@@ -177,9 +200,17 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IBountyModerationStore, DynamoBountyModerationStore>();
         services.AddSingleton<IStoreVerificationRepository, DynamoStoreVerificationRepository>();
 
+        // Identity verification: staff read the pending submissions and decide them. Only the profile's own queue and decision
+        // writes are used here; the seller-side handlers stay in the public API.
+        services.AddSingleton<IProfileRepository, DynamoProfileRepository>();
+
         // Ban appeals: staff decide them, and reversing one lifts the account's ban.
         services.AddSingleton<IBanAppealRepository, DynamoBanAppealRepository>();
         services.AddSingleton<IAccountStandingRepository, DynamoAccountStandingRepository>();
+
+        // Payouts: staff read the queue and put a payout back in it. Sending stays in the public API, so this Lambda holds no
+        // payment credentials.
+        services.AddSingleton<IPayoutRepository, DynamoPayoutRepository>();
 
         // Store verification: the repository holds the applications; the S3 client only signs short read links to their documents.
         services.AddSingleton<IAmazonS3>(_ =>
@@ -227,22 +258,50 @@ public static class InfrastructureServiceCollectionExtensions
     /// </remarks>
     private static void AddDeliveryProvider(IServiceCollection services, DeliveryOptions delivery)
     {
+        // Overridden below by a provider that can say which couriers serve a route.
+        services.AddSingleton<ICourierAvailability, NoCourierScreening>();
+        services.AddSingleton<ICourierRates, NoCourierRates>();
+
         switch (delivery.Provider.Trim().ToLowerInvariant())
         {
             case DeliveryOptions.None:
                 services.AddSingleton<IDeliveryTracker, NotConfiguredDeliveryTracker>();
+                services.AddSingleton<IShipmentBooker, NotConfiguredShipmentBooker>();
                 break;
 
             case SignedJsonDeliveryWebhookProvider.ProviderName:
                 services.AddSingleton<IDeliveryWebhookSecret, DeliveryWebhookSecret>();
                 services.AddSingleton<IDeliveryWebhookProvider, SignedJsonDeliveryWebhookProvider>();
                 services.AddSingleton<IDeliveryTracker, PushOnlyDeliveryTracker>();
+                services.AddSingleton<IShipmentBooker, NotConfiguredShipmentBooker>();
+                break;
+
+            case BiteshipDeliveryWebhookProvider.ProviderName:
+                // Books the courier, then learns the parcel moved from Biteship's webhook (read back through its API).
+                services.AddHttpClient(BiteshipClient.HttpClientName, client =>
+                {
+                    client.BaseAddress = new Uri(
+                        string.IsNullOrWhiteSpace(delivery.BaseUrl) ? "https://api.biteship.com" : delivery.BaseUrl);
+
+                    // Inside the API Lambda's 25 s limit even when a webhook reads an order back after a booking call.
+                    client.Timeout = TimeSpan.FromSeconds(8);
+                });
+                services.AddSingleton<IBiteshipApiKey, BiteshipApiKey>();
+                services.AddSingleton<BiteshipClient>();
+                services.AddSingleton<IDeliveryWebhookSecret, DeliveryWebhookSecret>();
+                services.AddSingleton<IDeliveryWebhookProvider, BiteshipDeliveryWebhookProvider>();
+                services.AddSingleton<IDeliveryTracker, PushOnlyDeliveryTracker>();
+                services.AddSingleton<IShipmentBooker, BiteshipShipmentBooker>();
+                services.AddSingleton<ICourierAvailability>(provider =>
+                    new BiteshipCourierAvailability(provider.GetRequiredService<BiteshipClient>(), TimeProvider.System));
+                services.AddSingleton<ICourierRates>(provider =>
+                    new BiteshipCourierRates(provider.GetRequiredService<BiteshipClient>(), TimeProvider.System));
                 break;
 
             default:
                 throw new InvalidOperationException(
                     $"Koleksi:Delivery:Provider '{delivery.Provider}' is not a known provider. "
-                    + $"Known: {DeliveryOptions.None}, {SignedJsonDeliveryWebhookProvider.ProviderName}.");
+                    + $"Known: {DeliveryOptions.None}, {SignedJsonDeliveryWebhookProvider.ProviderName}, {BiteshipDeliveryWebhookProvider.ProviderName}.");
         }
     }
 

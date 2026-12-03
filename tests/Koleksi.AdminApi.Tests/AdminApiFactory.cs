@@ -89,7 +89,11 @@ public sealed class AdminApiFactory : WebApplicationFactory<Program>
 
     public FakePrivateDocumentLinks PrivateDocuments { get; } = new();
 
+    public FakeProfileRepository AccountProfiles { get; }
+
     public FakeBanAppealRepository BanAppeals { get; }
+
+    public FakeAdminPayoutRepository Payouts { get; }
 
     public FakeStandingRepository Standings { get; } = new();
 
@@ -99,8 +103,10 @@ public sealed class AdminApiFactory : WebApplicationFactory<Program>
         Holidays = new FakeHolidayStore(Audit);
         BountyReports = new FakeBountyModerationStore(Bounties, entry => Audit.AppendAsync(entry, CancellationToken.None).GetAwaiter().GetResult());
         StoreVerifications = new FakeStoreVerificationRepository(entry => Audit.AppendAsync(entry, CancellationToken.None).GetAwaiter().GetResult());
+        AccountProfiles = new FakeProfileRepository(entry => Audit.AppendAsync(entry, CancellationToken.None).GetAwaiter().GetResult());
         Standings.OnAudit = entry => Audit.AppendAsync(entry, CancellationToken.None).GetAwaiter().GetResult();
         BanAppeals = new FakeBanAppealRepository(entry => Audit.AppendAsync(entry, CancellationToken.None).GetAwaiter().GetResult());
+        Payouts = new FakeAdminPayoutRepository(entry => Audit.AppendAsync(entry, CancellationToken.None).GetAwaiter().GetResult());
         foreach (var (year, seed) in HolidaySeed.ByYear)
         {
             Holidays.Preload(year, seed);
@@ -158,7 +164,9 @@ public sealed class AdminApiFactory : WebApplicationFactory<Program>
             Replace<IBountyModerationStore>(services, BountyReports);
             Replace<IStoreVerificationRepository>(services, StoreVerifications);
             Replace<IPrivateDocumentLinks>(services, PrivateDocuments);
+            Replace<IProfileRepository>(services, AccountProfiles);
             Replace<IBanAppealRepository>(services, BanAppeals);
+            Replace<IPayoutRepository>(services, Payouts);
             Replace<Koleksi.Application.Features.Standing.IAccountStandingRepository>(services, Standings);
         });
     }

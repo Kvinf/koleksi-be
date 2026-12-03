@@ -23,31 +23,95 @@ public interface IPayoutRepository
 
     /// <summary>A seller's payouts, newest first.</summary>
     Task<Page<Payout>> ListForSellerAsync(string sellerId, string? cursor, int limit, CancellationToken ct);
+
+    /// <summary>
+    /// The staff queue: <see cref="PayoutStatus.Pending"/> lists pending and processing payouts (oldest due first);
+    /// <see cref="PayoutStatus.Failed"/> and <see cref="PayoutStatus.Paid"/> list those, newest first. Sparse index, never a scan.
+    /// </summary>
+    Task<IReadOnlyList<Payout>> ListByStatusAsync(PayoutStatus status, int limit, CancellationToken ct);
+
+    /// <summary>A staff change: the payout (conditional on the version read) and its audit entry, in one transaction.</summary>
+    Task UpdateWithAuditAsync(Payout payout, long expectedVersion, Koleksi.Domain.Admin.AuditEntry audit, CancellationToken ct);
 }
 
 /// <summary>
-/// Sends a seller their money. The real adapter talks to the payment provider with the same merchant
-/// credentials as <see cref="IPaymentGateway"/>.
+/// Sends a seller their money through the disbursement provider (Kirim DOKU in the sandbox; the simulator and test fakes
+/// stand in elsewhere).
 /// </summary>
+/// <remarks>
+/// <para>
+/// Every request carries <see cref="Payout.TransferReference"/> as the provider's own reference, so repeating a request
+/// (a retry after a timeout, two senders racing) can never make a second transfer.
+/// </para>
+/// <para>
+/// Neither method throws for an answer the provider gave: the outcome says what happened. An exception means nothing is
+/// known, and the caller treats it as <see cref="PayoutOutcome.Unknown"/>.
+/// </para>
+/// </remarks>
 public interface IEscrowPayout
 {
+    /// <summary>Starts the transfer of <paramref name="payout"/> to <paramref name="destination"/>.</summary>
+    Task<PayoutResult> SendAsync(Payout payout, PayoutDestination destination, CancellationToken ct);
+
     /// <summary>
-    /// Attempts the transfer. Never throws for a refusal: the outcome says whether it was accepted and,
-    /// if not, whether trying again could help.
+    /// Asks what became of the transfer with <see cref="Payout.TransferReference"/>, sent to <see cref="Payout.Destination"/>.
+    /// A provider that settles at once and never answers <see cref="PayoutOutcome.Processing"/> need not implement it.
     /// </summary>
-    /// <param name="destination">The seller's bank account, or <c>null</c> when they have none on file.</param>
-    Task<PayoutResult> SendAsync(Payout payout, BankAccount? destination, CancellationToken ct);
+    Task<PayoutResult> CheckAsync(Payout payout, CancellationToken ct) => Task.FromResult(PayoutResult.NotFound);
 }
 
-/// <param name="Accepted">The provider took the transfer.</param>
-/// <param name="Reference">The provider's reference, when accepted.</param>
-/// <param name="Error">Why it was not sent, when not accepted. Never a credential or a payload.</param>
-/// <param name="Retryable"><c>false</c> when only a person (or the seller) can fix it.</param>
-public sealed record PayoutResult(bool Accepted, string? Reference, string? Error, bool Retryable)
+/// <summary>What the provider said about one transfer.</summary>
+public enum PayoutOutcome
 {
-    public static PayoutResult Sent(string reference) => new(true, reference, null, false);
+    /// <summary>The money was sent.</summary>
+    Paid = 0,
 
-    public static PayoutResult Refused(string error, bool retryable) => new(false, null, error, retryable);
+    /// <summary>The provider has the transfer and is still working on it.</summary>
+    Processing = 1,
+
+    /// <summary>Definitely not sent, and it never will be under this reference (bank refused the account, transfer failed).</summary>
+    Rejected = 2,
+
+    /// <summary>Not sent, and the provider never took it (not configured, bad request, our credentials). <see cref="PayoutResult.Retryable"/> says whether to try again.</summary>
+    Refused = 3,
+
+    /// <summary>No answer: the provider may or may not have it. Asked again before anything is resent.</summary>
+    Unknown = 4,
+
+    /// <summary>Asked about a reference, the provider has never heard of it.</summary>
+    NotFound = 5,
+}
+
+/// <param name="Outcome">What happened.</param>
+/// <param name="Reference">The provider's own reference for the transfer, when it gave one.</param>
+/// <param name="Error">A short code for why it was not paid. Never a credential, an account number or a payload.</param>
+/// <param name="Retryable">For <see cref="PayoutOutcome.Refused"/>: <c>false</c> when only a person (or the seller) can fix it.</param>
+public sealed record PayoutResult(PayoutOutcome Outcome, string? Reference, string? Error, bool Retryable)
+{
+    /// <summary>The provider paid it.</summary>
+    public bool Accepted => Outcome == PayoutOutcome.Paid;
+
+    public static PayoutResult NotFound { get; } = new(PayoutOutcome.NotFound, null, null, true);
+
+    public static PayoutResult Sent(string reference) => new(PayoutOutcome.Paid, reference, null, false);
+
+    public static PayoutResult Submitted(string? reference) => new(PayoutOutcome.Processing, reference, null, true);
+
+    public static PayoutResult Rejected(string error) => new(PayoutOutcome.Rejected, null, error, false);
+
+    public static PayoutResult Refused(string error, bool retryable) => new(PayoutOutcome.Refused, null, error, retryable);
+
+    public static PayoutResult Uncertain(string error) => new(PayoutOutcome.Unknown, null, error, true);
+}
+
+/// <summary>
+/// The disbursement provider's call-back about a transfer: checks it and returns the reference it is about. It is a
+/// prompt to ask the provider, never the answer itself: the caller learns the outcome from <see cref="IEscrowPayout.CheckAsync"/>.
+/// </summary>
+public interface IPayoutNotificationReader
+{
+    /// <summary>The <see cref="Payout.TransferReference"/> the notification is about, or <c>null</c> when it cannot be read.</summary>
+    string? ReadReference(string rawBody, IReadOnlyDictionary<string, string> headers);
 }
 
 /// <summary>

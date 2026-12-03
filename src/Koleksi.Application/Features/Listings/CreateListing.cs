@@ -32,13 +32,21 @@ public sealed class CreateListingHandler(
     IMediaStorage media,
     ICurrentUser currentUser,
     IClock clock,
-    PublicIdentityResolver identities)
+    PublicIdentityResolver identities,
+    SellerGate sellerGate)
 {
     public async Task<CreateListingResult> HandleAsync(CreateListingCommand command, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(command);
 
         var sellerId = currentUser.RequireUserId();
+
+        // A draft is private, so it is allowed; going live is what needs a verified seller.
+        if (command.Publish)
+        {
+            await sellerGate.EnsureCanPublishAsync(sellerId, ct).ConfigureAwait(false);
+        }
+
         var sellerUsername = (await identities.ResolveAsync(sellerId, ct).ConfigureAwait(false)).Handle;
 
         var category = await categories.FindByIdAsync(command.CategoryId, ct).ConfigureAwait(false)
@@ -75,6 +83,12 @@ public sealed class CreateListingHandler(
         if (command.Format != ListingFormat.Auction && command.Stock is { } stock)
         {
             listing.SetStock(stock, clock);
+        }
+
+        // Weight of one packed unit; the shipping quote at checkout is built from it.
+        if (command.WeightGrams is { } weight)
+        {
+            listing.SetWeight(weight, clock);
         }
 
         if (command.Photos.Count > 0)
@@ -158,7 +172,8 @@ public sealed record CreateListingCommand(
     long? ReservePriceRupiah,
     long? BuyoutPriceRupiah,
     bool Publish,
-    int? Stock = null);
+    int? Stock = null,
+    int? WeightGrams = null);
 
 public sealed record PhotoInput(string StorageKey, int Width, int Height);
 

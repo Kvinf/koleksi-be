@@ -531,6 +531,15 @@ internal static class DynamoTable
     public static string StoreVerificationQueueSkValue(DateTimeOffset at, string userId) =>
         $"{FormatInstant(at)}#{Require(userId)}";
 
+    /// <summary>
+    /// The staff queue of identity submissions waiting for a decision, in <see cref="AuctionEndIndex"/> under a prefix nothing else
+    /// uses. Only a profile whose identity is pending carries it, so the index stays sparse and a decision removes the row.
+    /// </summary>
+    public static string IdVerificationQueuePkValue() => "IDVERIF#PENDING";
+
+    public static string IdVerificationQueueSkValue(DateTimeOffset at, string userId) =>
+        $"{FormatInstant(at)}#{Require(userId)}";
+
     /// <summary>A ban appeal: one row per ban, in the banned person's partition, named by when the ban started.</summary>
     public static string BanAppealSk(long bannedAtUnixSeconds) =>
         "BANAPPEAL#" + bannedAtUnixSeconds.ToString(CultureInfo.InvariantCulture);

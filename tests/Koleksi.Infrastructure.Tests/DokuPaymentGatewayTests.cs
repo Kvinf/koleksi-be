@@ -113,6 +113,14 @@ public sealed class DokuPaymentGatewayTests
     }
 
     [Theory]
+    [InlineData("https://x.test/checkout/selesai", "https://x.test/checkout/selesai?order=KLK-2ZC9RG3C")]
+    [InlineData("https://x.test/checkout/selesai?a=1", "https://x.test/checkout/selesai?a=1&order=KLK-2ZC9RG3C")]
+    public void The_return_url_names_the_order_the_buyer_paid_for(string configured, string expected)
+    {
+        PaymentGateway.ReturnUrlFor(configured, "KLK-2ZC9RG3C").ShouldBe(expected);
+    }
+
+    [Theory]
     [InlineData("KLK-2ZC9RG3C", "KLK-2ZC9RG3C")]
     [InlineData("KLK-2ZC9RG3C-T1794816000", "KLK-2ZC9RG3C")]
     [InlineData("KLK-2ZC9RG3C-TABC", "KLK-2ZC9RG3C-TABC")]

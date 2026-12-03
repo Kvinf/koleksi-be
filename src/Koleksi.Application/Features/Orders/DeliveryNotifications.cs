@@ -60,6 +60,13 @@ public sealed partial class ApplyDeliveryNotificationHandler(
 
     private async Task<DeliveryWebhookResult> ApplyAsync(DeliveryNotification notification, CancellationToken ct)
     {
+        // A genuine call that says nothing we act on (a provider's "is this URL alive" check, a price change, a pickup
+        // being scheduled). Acknowledged without a lookup, so it neither logs an unknown order nor asks for a retry.
+        if (notification.State == DeliveryState.Unknown)
+        {
+            return DeliveryWebhookResult.Accepted;
+        }
+
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
             var order = await orders.FindByOrderNumberAsync(notification.OrderNumber, ct).ConfigureAwait(false);

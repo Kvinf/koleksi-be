@@ -23,6 +23,11 @@ internal static class ProfileItem
     private const string BankNameAttr = "bankName";
     private const string BankAccountNumberAttr = "bankAccountNumber";
     private const string BankAccountHolderAttr = "bankAccountHolder";
+    private const string BankCodeAttr = "bankCode";
+    private const string IdNameAttr = "idName";
+    private const string BankCheckFingerprintAttr = "bankCheckFingerprint";
+    private const string BankCheckNameAttr = "bankCheckName";
+    private const string BankCheckAtAttr = "bankCheckAt";
     private const string AddressesAttr = "addresses";
     private const string CreatedAtAttr = "createdAt";
     private const string UpdatedAtAttr = "updatedAt";
@@ -62,7 +67,7 @@ internal static class ProfileItem
 
         var bank = profile.BankAccount;
 
-        return new Dictionary<string, AttributeValue>(StringComparer.Ordinal)
+        var item = new Dictionary<string, AttributeValue>(StringComparer.Ordinal)
         {
             [DynamoTable.Pk] = Attr.S(DynamoTable.UserPk(profile.Id)),
             [DynamoTable.Sk] = Attr.S(DynamoTable.ProfileSk()),
@@ -78,11 +83,27 @@ internal static class ProfileItem
             [BankNameAttr] = Attr.SOrNull(bank?.BankName),
             [BankAccountNumberAttr] = Attr.SOrNull(bank?.AccountNumber),
             [BankAccountHolderAttr] = Attr.SOrNull(bank?.AccountHolderName),
+            [BankCodeAttr] = Attr.SOrNull(bank?.BankCode),
+            [IdNameAttr] = Attr.SOrNull(profile.IdName),
+            [BankCheckFingerprintAttr] = Attr.SOrNull(profile.BankCheck?.Fingerprint),
+            [BankCheckNameAttr] = Attr.SOrNull(profile.BankCheck?.RegisteredName),
+            [BankCheckAtAttr] = profile.BankCheck is { } check ? Attr.Instant(check.CheckedAt) : Attr.SOrNull(null),
             [AddressesAttr] = Attr.ListValue(addresses),
             [CreatedAtAttr] = Attr.Instant(profile.CreatedAt),
             [UpdatedAtAttr] = Attr.Instant(profile.UpdatedAt),
             [VersionAttr] = Attr.N(profile.Version),
         };
+
+        // The staff queue. Written only while the submission waits, and the item is replaced whole on every save, so a decision
+        // (or any other state) drops it from the sparse index without a separate cleanup. Ordered by the last save: a seller
+        // who edits an address while waiting moves back in the line, which is acceptable for a queue staff read newest first.
+        if (profile.IdVerificationStatus == IdVerificationStatus.Pending)
+        {
+            item[DynamoTable.AuctionEndPk] = Attr.S(DynamoTable.IdVerificationQueuePkValue());
+            item[DynamoTable.AuctionEndSk] = Attr.S(DynamoTable.IdVerificationQueueSkValue(profile.UpdatedAt, profile.Id));
+        }
+
+        return item;
     }
 
     public static UserProfile ToDomain(Dictionary<string, AttributeValue> item)
@@ -114,7 +135,13 @@ internal static class ProfileItem
         var bankAccountHolder = item.GetStringOrNull(BankAccountHolderAttr);
 
         BankAccount? bank = bankName is not null && bankAccountNumber is not null && bankAccountHolder is not null
-            ? new BankAccount(bankName, bankAccountNumber, bankAccountHolder)
+            ? new BankAccount(bankName, bankAccountNumber, bankAccountHolder, item.GetStringOrNull(BankCodeAttr))
+            : null;
+
+        var checkFingerprint = item.GetStringOrNull(BankCheckFingerprintAttr);
+        var checkName = item.GetStringOrNull(BankCheckNameAttr);
+        var bankCheck = checkFingerprint is not null && checkName is not null && item.GetStringOrNull(BankCheckAtAttr) is not null
+            ? new BankNameCheck(checkFingerprint, checkName, item.GetInstant(BankCheckAtAttr))
             : null;
 
         return UserProfile.Rehydrate(
@@ -129,6 +156,8 @@ internal static class ProfileItem
             createdAt: item.GetInstant(CreatedAtAttr),
             updatedAt: item.GetInstant(UpdatedAtAttr),
             version: item.GetLongOrDefault(VersionAttr),
-            idDocumentKey: item.GetStringOrNull(IdDocumentKeyAttr));
+            idDocumentKey: item.GetStringOrNull(IdDocumentKeyAttr),
+            idName: item.GetStringOrNull(IdNameAttr),
+            bankCheck: bankCheck);
     }
 }

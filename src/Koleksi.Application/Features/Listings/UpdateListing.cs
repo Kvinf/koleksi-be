@@ -37,7 +37,8 @@ public sealed class UpdateListingHandler(
     IListingHoldStore holds,
     ICurrentUser currentUser,
     IClock clock,
-    PublicIdentityResolver identities)
+    PublicIdentityResolver identities,
+    SellerGate sellerGate)
 {
     public async Task<UpdateListingResult> HandleAsync(UpdateListingCommand command, CancellationToken ct)
     {
@@ -78,6 +79,11 @@ public sealed class UpdateListingHandler(
             listing.SetStock(draftStock, clock);
         }
 
+        if (command.WeightGrams is { } draftWeight)
+        {
+            listing.SetWeight(draftWeight, clock);
+        }
+
         listing.SetPhotos(
             command.Photos.Select(photo => ListingPhoto.Create(photo.StorageKey, photo.Width, photo.Height)),
             clock);
@@ -93,6 +99,9 @@ public sealed class UpdateListingHandler(
             await listings.UpdateAsync(listing, expectedVersion, ct).ConfigureAwait(false);
             return new UpdateListingResult(listing.Id, Published: false, CanonicalPath: null);
         }
+
+        // Nothing is saved yet, so a refusal here leaves the stored draft as it was.
+        await sellerGate.EnsureCanPublishAsync(listing.SellerId, ct).ConfigureAwait(false);
 
         // Throws the first unmet publish rule (title length, price floor, condition, city,
         // photo) — the caller's problem, propagated unchanged, same as CreateListingHandler's
@@ -183,6 +192,12 @@ public sealed class UpdateListingHandler(
             listing.SetStock(newStock, clock);
         }
 
+        // A new weight only affects quotes from now on; orders already placed keep the weight they were priced at.
+        if (command.WeightGrams is { } newWeight)
+        {
+            listing.SetWeight(newWeight, clock);
+        }
+
         listing.EditLive(
             price,
             command.Description,
@@ -252,6 +267,7 @@ public sealed record UpdateListingCommand(
     long? ReservePriceRupiah,
     long? BuyoutPriceRupiah,
     bool Publish,
-    int? Stock = null);
+    int? Stock = null,
+    int? WeightGrams = null);
 
 public sealed record UpdateListingResult(string ListingId, bool Published, string? CanonicalPath);

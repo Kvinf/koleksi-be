@@ -1,47 +1,34 @@
 using Koleksi.Application.Abstractions;
 using Koleksi.Domain.Orders;
-using Koleksi.Domain.Users;
 using Microsoft.Extensions.Logging;
 
 namespace Koleksi.Infrastructure.Payments;
 
 /// <summary>
-/// Sends a released order's money to the seller through the payment provider, with the same merchant
-/// account and credentials as <see cref="PaymentGateway"/>.
+/// The payout provider for a stage with none configured (<c>Koleksi:Payout:Provider</c> is <c>none</c>): it sends nothing.
 /// </summary>
 /// <remarks>
-/// <para>
-/// <b>The provider call is not implemented yet.</b> Like <c>PaymentGateway.CreateSessionAsync</c>, it needs
-/// the provider's live disbursement contract and sandbox credentials, which are not part of this pass.
-/// Until then every attempt is answered "not configured" and is <b>not</b> retryable (so it never burns the
-/// payout's attempts into <see cref="PayoutStatus.Failed"/>): the payout stays pending, visible to the seller
-/// as "being prepared", and goes out on the first sweep after the call below is written. Nothing is lost:
-/// the release and the debt are already recorded.
-/// </para>
-/// <para>
-/// When it is written it must: POST to <c>{Payment:BaseUrl}</c> with the merchant <c>ClientId</c> and a
-/// request signature made from the secret in <c>Payment:SecretArn</c> (read through the same
-/// <c>PaymentSecret</c> the webhook uses); send <see cref="Payout.OrderId"/> as the provider's idempotency
-/// key so a retried attempt can never pay twice; and answer <see cref="PayoutResult.Refused"/> (never throw)
-/// for a refusal, with <c>retryable: false</c> for one only a person can fix.
-/// </para>
+/// Every attempt is answered "not configured" and is <b>not</b> retryable, so it never burns the payout's attempts into
+/// <see cref="PayoutStatus.Failed"/>: the payout stays pending, visible to the seller as "being prepared", and goes out on
+/// the first sweep after a provider is configured. Nothing is lost: the release and the debt are already recorded. The
+/// real adapter is <see cref="DokuDisbursement"/>.
 /// </remarks>
-internal sealed partial class GatewayEscrowPayout(PaymentOptions options, ILogger<GatewayEscrowPayout> logger) : IEscrowPayout
+internal sealed partial class GatewayEscrowPayout(ILogger<GatewayEscrowPayout> logger) : IEscrowPayout
 {
     public const string NotConfigured = "payout.not_configured";
 
-    public Task<PayoutResult> SendAsync(Payout payout, BankAccount? destination, CancellationToken ct)
+    public Task<PayoutResult> SendAsync(Payout payout, PayoutDestination destination, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(payout);
 
-        LogNotConfigured(logger, payout.OrderNumber, Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var uri) ? uri.Host : "unset");
+        LogNotConfigured(logger, payout.OrderNumber);
         return Task.FromResult(PayoutResult.Refused(NotConfigured, retryable: false));
     }
 
     [LoggerMessage(
         Level = LogLevel.Warning,
-        Message = "Payout for order {OrderNumber} is waiting: the provider disbursement call is not implemented (provider host {Host}). It is sent once it is.")]
-    private static partial void LogNotConfigured(ILogger logger, string orderNumber, string host);
+        Message = "Payout for order {OrderNumber} is waiting: no payout provider is configured on this stage. It is sent once one is.")]
+    private static partial void LogNotConfigured(ILogger logger, string orderNumber);
 }
 
 /// <summary>

@@ -11,8 +11,35 @@ public enum PayoutStatus
     /// <summary>The payment provider accepted it.</summary>
     Paid = 1,
 
-    /// <summary>Retries ran out. A person has to look; the money is still owed.</summary>
+    /// <summary>
+    /// Retries ran out, or the provider said the transfer failed for good (the bank refused the account). No money
+    /// moved; it is still owed, and a person (staff, or the seller fixing their bank account) has to start it again.
+    /// </summary>
     Failed = 2,
+
+    /// <summary>
+    /// The provider took the transfer and has not finished it. It is asked again on a schedule (and when it calls back)
+    /// until it says paid or failed; it is never sent a second time while in this state.
+    /// </summary>
+    Processing = 3,
+}
+
+/// <summary>
+/// Where a payout's transfer was sent, copied from the seller's bank account when it was submitted, so the record keeps
+/// saying where the money went after the seller changes their account, and a status check asks about the transfer that
+/// was actually made.
+/// </summary>
+public sealed record PayoutDestination(string BankCode, string BankName, string AccountNumber, string AccountHolderName)
+{
+    public static PayoutDestination From(Koleksi.Domain.Users.BankAccount account) =>
+        account.BankCode is { } code
+            ? new PayoutDestination(code, account.BankName, account.AccountNumber, account.AccountHolderName)
+            : throw DomainException.For("payout.bank_code_missing", "The bank account has no bank code.");
+
+    public string MaskedAccountNumber => Koleksi.Domain.Users.BankAccount.MaskNumber(AccountNumber);
+
+    /// <summary>Never the full number, so a log line or an exception message cannot leak it.</summary>
+    public override string ToString() => $"{BankCode} {MaskedAccountNumber}";
 }
 
 /// <summary>
@@ -76,6 +103,32 @@ public sealed class Payout
     /// <summary>Optimistic-concurrency token.</summary>
     public long Version { get; private set; }
 
+    /// <summary>
+    /// Which transfer this is: 1 for the first, one more each time a definitively failed transfer is started again.
+    /// Part of <see cref="TransferReference"/>, so a new transfer never reuses the reference of one the provider saw.
+    /// </summary>
+    public int TransferAttempt { get; private set; } = 1;
+
+    /// <summary>
+    /// The reference the provider is given for the current transfer (Kirim DOKU <c>partnerReferenceNo</c>): the payout's
+    /// id (its order id) for the first transfer, with <c>-2</c>, <c>-3</c>... for a transfer started again after a
+    /// definitive failure. Every retry of the <b>same</b> transfer carries the same reference, which is what stops a
+    /// retried request from paying twice.
+    /// </summary>
+    public string TransferReference => TransferAttempt <= 1 ? OrderId : $"{OrderId}-{TransferAttempt}";
+
+    /// <summary>
+    /// The last transfer request ended without an answer (timeout, connection lost, a server error), so the provider may
+    /// or may not have it. The next attempt asks the provider about <see cref="TransferReference"/> before sending again.
+    /// </summary>
+    public bool Unconfirmed { get; private set; }
+
+    /// <summary>Where the current transfer was sent; <c>null</c> until one is submitted.</summary>
+    public PayoutDestination? Destination { get; private set; }
+
+    /// <summary>Times the provider has been asked about a transfer it is still working on.</summary>
+    public int StatusChecks { get; private set; }
+
     /// <summary>The payout a released order owes its seller.</summary>
     public static Payout For(Order order, IClock clock)
     {
@@ -122,7 +175,11 @@ public sealed class Payout
         string? providerReference,
         int attempts,
         string? lastError,
-        long version) =>
+        long version,
+        int transferAttempt = 1,
+        bool unconfirmed = false,
+        PayoutDestination? destination = null,
+        int statusChecks = 0) =>
         new(orderId, orderNumber, sellerId, amount, fee, createdAt)
         {
             Status = status,
@@ -132,6 +189,10 @@ public sealed class Payout
             Attempts = attempts,
             LastError = lastError,
             Version = version,
+            TransferAttempt = Math.Max(1, transferAttempt),
+            Unconfirmed = unconfirmed,
+            Destination = destination,
+            StatusChecks = statusChecks,
         };
 
     /// <summary>How long one attempt owns the payout before another sender may take over (a crashed sender's claim lapses).</summary>
@@ -143,7 +204,7 @@ public sealed class Payout
     /// </summary>
     public void BeginAttempt(IClock clock)
     {
-        if (Status != PayoutStatus.Pending)
+        if (Status is not (PayoutStatus.Pending or PayoutStatus.Processing))
         {
             return;
         }
@@ -181,6 +242,151 @@ public sealed class Payout
         ProviderReference = providerReference;
         PaidAt = clock.UtcNow;
         LastError = null;
+        Unconfirmed = false;
+        Version++;
+    }
+
+    /// <summary>The provider paid it at once (no processing step). Records where it went.</summary>
+    public void MarkPaid(string providerReference, PayoutDestination destination, IClock clock)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+
+        if (Status == PayoutStatus.Paid)
+        {
+            return;
+        }
+
+        Destination = destination;
+        MarkPaid(providerReference, clock);
+    }
+
+    /// <summary>First wait before asking the provider about a transfer it is processing.</summary>
+    public static readonly TimeSpan FirstStatusCheck = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// The provider took the transfer and is working on it. From here it is only ever asked about, never sent again.
+    /// </summary>
+    public void MarkSubmitted(PayoutDestination destination, string? providerReference, IClock clock)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+
+        if (Status != PayoutStatus.Pending)
+        {
+            return;
+        }
+
+        Status = PayoutStatus.Processing;
+        Destination = destination;
+        ProviderReference = string.IsNullOrWhiteSpace(providerReference) ? ProviderReference : providerReference;
+        Unconfirmed = false;
+        LastError = null;
+        StatusChecks = 0;
+        NextAttemptAt = clock.UtcNow + FirstStatusCheck;
+        Version++;
+    }
+
+    /// <summary>
+    /// The provider is still working on the transfer (or could not be asked). Asked again later: 5 minutes, 15, an hour,
+    /// 6 hours, then once a day. Silence never fails a transfer: the money may have moved, and only the provider saying
+    /// "failed" makes it safe to send again.
+    /// </summary>
+    public void RecordStillProcessing(IClock clock)
+    {
+        if (Status != PayoutStatus.Processing)
+        {
+            return;
+        }
+
+        StatusChecks++;
+        NextAttemptAt = clock.UtcNow + BackoffAfter(StatusChecks, retryable: true);
+        Version++;
+    }
+
+    /// <summary>
+    /// A transfer request ended without an answer. Counts as a failed attempt (so it is bounded), and remembers that the
+    /// provider may have it, so the next attempt asks before it sends.
+    /// </summary>
+    public void RecordUnconfirmed(string reason, PayoutDestination destination, IClock clock)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+
+        if (Status != PayoutStatus.Pending)
+        {
+            return;
+        }
+
+        Unconfirmed = true;
+        Destination = destination;
+        RecordFailure(reason, retryable: true, clock);
+    }
+
+    /// <summary>
+    /// The provider, asked about an unconfirmed request, has never heard of it: it did not arrive, so sending it again
+    /// (with the same reference) is safe.
+    /// </summary>
+    public void ClearUnconfirmed()
+    {
+        if (Status == PayoutStatus.Pending && Unconfirmed)
+        {
+            Unconfirmed = false;
+            Version++;
+        }
+    }
+
+    /// <summary>
+    /// The provider said, for certain, that this transfer did not and will not happen (the bank refused the account, the
+    /// transfer failed or was returned). No money moved. The payout waits for a person.
+    /// </summary>
+    /// <param name="sentTo">Where the refused transfer was sent, when the provider saw one (so a restart uses a new reference).</param>
+    public void MarkRejected(string reason, IClock clock, PayoutDestination? sentTo = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        ArgumentNullException.ThrowIfNull(clock);
+
+        if (Status is not (PayoutStatus.Pending or PayoutStatus.Processing))
+        {
+            return;
+        }
+
+        Destination = sentTo ?? Destination;
+        Status = PayoutStatus.Failed;
+        LastError = reason.Length > 300 ? reason[..300] : reason;
+        Unconfirmed = false;
+        Version++;
+    }
+
+    /// <summary>
+    /// Starts a payout again because someone asked (staff pressing retry, or the seller saving a new bank account after a
+    /// refusal). A waiting payout is made due now. A failed one goes back to pending with fresh attempts and, when its last
+    /// transfer is known not to have happened, a new <see cref="TransferReference"/>. One whose last request is still
+    /// unconfirmed keeps its reference, so the next attempt asks the provider about it first.
+    /// </summary>
+    /// <exception cref="DomainException"><c>payout.already_paid</c>, or <c>payout.in_progress</c> while the provider is processing it.</exception>
+    public void Restart(IClock clock)
+    {
+        switch (Status)
+        {
+            case PayoutStatus.Paid:
+                throw DomainException.For("payout.already_paid", "This payout has already been paid.");
+            case PayoutStatus.Processing:
+                throw DomainException.For("payout.in_progress", "The provider is still processing this payout.");
+            case PayoutStatus.Pending:
+                RetryNow(clock);
+                return;
+        }
+
+        // A transfer the provider saw and failed gets a new reference; one it never saw (no destination yet) keeps it.
+        if (!Unconfirmed && Destination is not null)
+        {
+            TransferAttempt++;
+            Destination = null;
+            ProviderReference = null;
+        }
+
+        Status = PayoutStatus.Pending;
+        Attempts = 0;
+        StatusChecks = 0;
+        NextAttemptAt = clock.UtcNow;
         Version++;
     }
 

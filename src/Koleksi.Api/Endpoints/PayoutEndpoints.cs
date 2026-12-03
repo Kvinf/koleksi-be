@@ -2,6 +2,7 @@ using Koleksi.Application.Abstractions;
 using Koleksi.Application.Features.Cases;
 using Koleksi.Application.Features.Orders;
 using Koleksi.Domain.Orders;
+using Koleksi.Domain.Users;
 
 namespace Koleksi.Api.Endpoints;
 
@@ -31,7 +32,71 @@ internal static class PayoutEndpoints
 
         app.MapGet("/api/payouts", ListMyPayoutsAsync).WithTags("Payouts").WithName("ListMyPayouts");
 
+        // The banks a seller can be paid at, for the bank-account form. The same for everyone and rarely changes.
+        app.MapGet("/api/payout-banks", (HttpResponse response) =>
+            {
+                response.Headers.CacheControl = "public, max-age=3600";
+                return Results.Ok(new { items = PayoutBanks.All.Select(bank => new { code = bank.Code, name = bank.Name }) });
+            })
+            .WithTags("Payouts")
+            .WithName("ListPayoutBanks")
+            .AllowAnonymous();
+
+        // Kirim DOKU's call-back when a transfer finishes. Anonymous by necessity; it changes nothing by itself (see
+        // DokuPayoutNotificationReader): the payout it names is asked about through the signed status call.
+        app.MapPost("/api/payouts/webhook/doku", HandleDokuNotificationAsync)
+            .WithTags("Payouts")
+            .WithName("PayoutWebhookDoku")
+            .AllowAnonymous();
+
         return app;
+    }
+
+    /// <summary>Largest call-back body read; DOKU's is a few hundred bytes.</summary>
+    internal const int MaxNotificationBytes = 16 * 1024;
+
+    private static async Task<IResult> HandleDokuNotificationAsync(
+        HttpRequest http, IPayoutNotificationReader reader, PayoutSender sender, CancellationToken ct)
+    {
+        if (http.ContentLength > MaxNotificationBytes)
+        {
+            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+        }
+
+        var buffer = new byte[MaxNotificationBytes + 1];
+        var total = 0;
+        while (total < buffer.Length)
+        {
+            var read = await http.Body.ReadAsync(buffer.AsMemory(total), ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            total += read;
+        }
+
+        if (total > MaxNotificationBytes)
+        {
+            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+        }
+
+        var rawBody = System.Text.Encoding.UTF8.GetString(buffer, 0, total);
+        var headers = http.Headers.ToDictionary(h => h.Key, h => h.Value.ToString(), StringComparer.OrdinalIgnoreCase);
+
+        var reference = reader.ReadReference(rawBody, headers);
+        var known = reference is not null && await sender.CheckFromNotificationAsync(reference, ct).ConfigureAwait(false);
+
+        // DOKU's notification contract: 200 with responseCode "00" (processed) or "01" (already processed). Answered the
+        // same for an unknown reference, so the route tells a prober nothing; DOKU's retries stop either way, and the
+        // scheduled status checks still finish every payout in flight.
+        return Results.Ok(new
+        {
+            responseCode = known ? "00" : "01",
+            responseMessage = known ? "Success" : "Processed before",
+            transactionId = reference ?? string.Empty,
+            status = true,
+        });
     }
 
     private static async Task<IResult> ListMyPayoutsAsync(
@@ -53,6 +118,17 @@ internal static class PayoutEndpoints
 
                 // A reason only while it is waiting, and only the codes the seller can act on or understand.
                 waitingFor = payout.Status == PayoutStatus.Pending ? WaitingFor(payout.LastError) : null,
+
+                // Why it failed, as a code the page explains: the seller's bank refused the account (they can fix it by
+                // saving it again), or something our team is handling.
+                failedBecause = payout.Status == PayoutStatus.Failed
+                    ? (payout.LastError == PayoutSender.BankAccountRejected ? "bank_account" : "provider")
+                    : null,
+
+                // Where it went (or is going): the bank and the last four digits only.
+                destination = payout.Destination is { } sentTo
+                    ? new { bankName = sentTo.BankName, maskedAccountNumber = sentTo.MaskedAccountNumber }
+                    : null,
             }))
             .ToList();
 

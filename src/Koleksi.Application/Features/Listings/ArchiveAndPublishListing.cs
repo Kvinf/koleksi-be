@@ -133,12 +133,14 @@ public sealed class PublishListingHandler(
     IListingSearchIndex searchIndex,
     ICurrentUser currentUser,
     IClock clock,
-    PublicIdentityResolver identities)
+    PublicIdentityResolver identities,
+    SellerGate sellerGate)
 {
     public async Task<ListingStatusResult> HandleAsync(Listing listing, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(listing);
         listing.EnsureOwnedBy(currentUser.RequireUserId());
+        await sellerGate.EnsureCanPublishAsync(listing.SellerId, ct).ConfigureAwait(false);
 
         var sellerUsername = (await identities.ResolveAsync(listing.SellerId, ct).ConfigureAwait(false)).Handle;
 

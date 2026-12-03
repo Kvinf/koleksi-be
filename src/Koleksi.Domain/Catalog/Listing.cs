@@ -54,6 +54,15 @@ public sealed class Listing
     /// <summary>The most units one listing can offer.</summary>
     public const int MaxStock = 99;
 
+    /// <summary>
+    /// What one packed unit weighs when the seller has not said: also what a listing written before weights existed reads
+    /// as. A courier prices by weight, so this is only a starting point the seller is asked to correct.
+    /// </summary>
+    public const int DefaultWeightGrams = 1_000;
+
+    /// <summary>Heaviest parcel accepted; the same ceiling the shipping form uses.</summary>
+    public const int MaxWeightGrams = 50_000;
+
     /// <summary>Longest condition label accepted; it rides on every browse card.</summary>
     public const int MaxConditionLength = 60;
 
@@ -104,6 +113,12 @@ public sealed class Listing
     /// still lapse (see <c>IListingHoldStore</c>).
     /// </summary>
     public int Stock { get; private set; } = 1;
+
+    /// <summary>
+    /// Weight of one packed unit, in grams. The courier quote at checkout and the booking both use it, so what the buyer is
+    /// charged for shipping matches what the courier bills.
+    /// </summary>
+    public int WeightGrams { get; private set; } = DefaultWeightGrams;
 
     public ListingFormat Format { get; private set; }
     public ListingStatus Status { get; private set; }
@@ -245,12 +260,14 @@ public sealed class Listing
         int? auctionDurationDays = null,
         Money? auctionReservePrice = null,
         Money? auctionBuyoutPrice = null,
-        int stock = 1)
+        int stock = 1,
+        int weightGrams = DefaultWeightGrams)
     {
         var listing = new Listing(id, sellerId, categoryId, title, price, format, condition, city, createdAt)
         {
             // Rows written before stock existed are one-of-one.
             Stock = format == ListingFormat.Auction ? 1 : Math.Clamp(stock, 1, MaxStock),
+            WeightGrams = Math.Clamp(weightGrams, 1, MaxWeightGrams),
             Description = description,
             Status = status,
             ViewCount = viewCount,
@@ -399,6 +416,31 @@ public sealed class Listing
         }
 
         Stock = stock;
+        Touch(clock);
+    }
+
+    /// <summary>Sets the weight of one packed unit. Refused once the listing is sold or suspended.</summary>
+    /// <exception cref="DomainException">The weight is outside 1 to <see cref="MaxWeightGrams"/> grams, or the listing cannot change.</exception>
+    public void SetWeight(int weightGrams, IClock clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+
+        if (Status is ListingStatus.Sold or ListingStatus.Suspended)
+        {
+            throw DomainException.For("listing.not_editable", $"A {Status} listing cannot be edited.");
+        }
+
+        if (weightGrams is < 1 or > MaxWeightGrams)
+        {
+            throw DomainException.For("listing.invalid_weight", $"Weight must be between 1 and {MaxWeightGrams} grams.");
+        }
+
+        if (weightGrams == WeightGrams)
+        {
+            return;
+        }
+
+        WeightGrams = weightGrams;
         Touch(clock);
     }
 

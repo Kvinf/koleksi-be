@@ -58,6 +58,7 @@ internal static class ProfileEndpoints
         IProfileRepository repository,
         IMediaStorage media,
         AccountStandingService standing,
+        FeaturesOptions features,
         CancellationToken ct)
     {
         var userId = user.RequireUserId();
@@ -68,6 +69,7 @@ internal static class ProfileEndpoints
         return Results.Ok(ToResponse(profile, media) with
         {
             Standing = await standing.GetAsync(userId, ct).ConfigureAwait(false),
+            SellerVerificationRequired = features.SellerVerificationRequired,
         });
     }
 
@@ -114,10 +116,21 @@ internal static class ProfileEndpoints
                         .Select(a => a.Id)
                         .ToHashSet(StringComparer.Ordinal);
 
+                // Same for the phone: a number stored before it was checked may be re-saved exactly as it
+                // is, but a new or changed number must be dialable.
+                var storedPhones = existing is null
+                    ? new Dictionary<string, string>(StringComparer.Ordinal)
+                    : existing.Addresses
+                        .Where(a => !DialablePhone.IsValid(a.Phone))
+                        .ToDictionary(a => a.Id, a => a.Phone.Trim(), StringComparer.Ordinal);
+
                 var addresses = request.Addresses
                     .Select(a => Address.Create(
                         a.Id, a.Label, a.RecipientName, a.Phone, a.Line, a.City, a.Province, a.PostalCode, a.IsDefault,
-                        provinceOptional: a.Id is not null && legacyIds.Contains(a.Id)))
+                        provinceOptional: a.Id is not null && legacyIds.Contains(a.Id),
+                        phoneUnchangedLegacy: a.Id is not null
+                            && storedPhones.TryGetValue(a.Id, out var stored)
+                            && string.Equals(stored, a.Phone?.Trim(), StringComparison.Ordinal)))
                     .ToList();
 
                 if (existing is null)
@@ -183,6 +196,8 @@ internal static class ProfileEndpoints
         IProfileRepository repository,
         IMediaStorage media,
         PayoutSender payoutSender,
+        Koleksi.Application.Features.Sellers.CheckBankAccountNameHandler nameCheck,
+        FeaturesOptions features,
         IIdempotencyStore idempotency,
         IClock clock,
         HttpRequest http,
@@ -190,14 +205,15 @@ internal static class ProfileEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        if (string.IsNullOrWhiteSpace(request.BankName)
+        if (string.IsNullOrWhiteSpace(request.BankCode)
             || string.IsNullOrWhiteSpace(request.AccountNumber)
             || string.IsNullOrWhiteSpace(request.AccountHolderName))
         {
             return Results.BadRequest(new { code = "profile.bank_account_invalid" });
         }
 
-        var account = BankAccount.Create(request.BankName, request.AccountNumber, request.AccountHolderName);
+        // Each field's own code (bank_unknown, bank_number_invalid, bank_holder_invalid) so the form can point at it.
+        var account = BankAccount.ForBank(request.BankCode, request.AccountNumber, request.AccountHolderName);
 
         var response = await idempotency.RunOnceAsync(
             $"profile.bank-account:{user.RequireUserId()}",
@@ -212,7 +228,26 @@ internal static class ProfileEndpoints
         // Money that was waiting for exactly this goes out now instead of on the next backoff.
         await payoutSender.RetryWaitingForBankAccountAsync(user.RequireUserId(), ct).ConfigureAwait(false);
 
-        return Results.Ok(response);
+        if (!features.SellerVerificationRequired)
+        {
+            return Results.Ok(response);
+        }
+
+        // Ask the bank whose account this is. The account is saved either way: a bank that cannot be reached must not
+        // lose what the seller typed. The answer is read fresh, not replayed from the idempotency store, because it
+        // can differ on a retry (the bank was down, now it is not).
+        string? checkCode = null;
+        try
+        {
+            await nameCheck.HandleAsync(user.RequireUserId(), ct).ConfigureAwait(false);
+        }
+        catch (DomainException refusal)
+        {
+            checkCode = refusal.Code;
+        }
+
+        var fresh = await repository.FindAsync(user.RequireUserId(), ct).ConfigureAwait(false);
+        return Results.Ok(ToResponse(fresh, media) with { BankCheck = checkCode });
     }
 
     private static async Task<IResult> SubmitIdVerificationAsync(
@@ -223,6 +258,7 @@ internal static class ProfileEndpoints
         IIdempotencyStore idempotency,
         IClock clock,
         FeaturesOptions features,
+        Koleksi.Application.Features.Sellers.CheckBankAccountNameHandler nameCheck,
         HttpRequest http,
         CancellationToken ct)
     {
@@ -252,9 +288,26 @@ internal static class ProfileEndpoints
             TimeSpan.FromMinutes(2),
             () => WithProfileAsync(
                 user, repository, clock,
-                (profile, clk) => profile.SubmitIdVerification(request.IdPhotoKey, clk),
+                (profile, clk) => profile.SubmitIdVerification(request.IdPhotoKey, request.NameOnId ?? string.Empty, clk),
                 media, ct),
             ct).ConfigureAwait(false);
+
+        // A bank account saved before this submission (or while the check was unreachable) has no bank answer yet. Ask now,
+        // so the seller is not left waiting for staff to learn that the account was never checked. Best effort: staff
+        // approval does not depend on it, and saving the account again repeats it.
+        if (features.SellerVerificationRequired
+            && await repository.FindAsync(user.RequireUserId(), ct).ConfigureAwait(false) is { BankAccount: { } account, BankCheck: var check }
+            && check?.Fingerprint != account.Fingerprint)
+        {
+            try
+            {
+                await nameCheck.HandleAsync(user.RequireUserId(), ct).ConfigureAwait(false);
+            }
+            catch (DomainException)
+            {
+                // The bank's refusal is shown the next time the seller saves the account; the submission itself stands.
+            }
+        }
 
         return Results.Ok(response);
     }
@@ -447,12 +500,15 @@ internal static class ProfileEndpoints
             profile.AvatarKey is { } key ? media.PublicUrl(key) : null,
             profile.IdVerificationStatus.ToString(),
             profile.BankAccount is { } bank
-                ? new BankAccountResponse(bank.BankName, bank.Masked, bank.AccountHolderName)
+                ? new BankAccountResponse(bank.BankName, bank.Masked, bank.AccountHolderName, bank.BankCode, bank.CanReceivePayouts)
                 : null,
             profile.Addresses
                 .Select(a => new AddressResponse(
                     a.Id, a.Label, a.RecipientName, a.Phone, a.Line, a.City, a.Province, a.PostalCode, a.IsDefault))
-                .ToList());
+                .ToList(),
+            CanSell: profile.CanSell,
+            SellingBlocker: profile.SellingBlocker,
+            IdName: profile.IdName);
     }
 
     private sealed record AddressRequest(
@@ -470,9 +526,11 @@ internal static class ProfileEndpoints
 
     private sealed record SetAvatarRequest(string AvatarKey);
 
-    private sealed record SetBankAccountRequest(string BankName, string AccountNumber, string AccountHolderName);
+    /// <param name="BankCode">A code from <c>GET /api/payout-banks</c>. The bank name is taken from the list, never from the caller.</param>
+    private sealed record SetBankAccountRequest(string? BankCode, string AccountNumber, string AccountHolderName);
 
-    private sealed record SubmitIdVerificationRequest(string IdPhotoKey);
+    /// <param name="NameOnId">The name as printed on the identity card. Staff compare it with the photo; the bank's answer is compared with it.</param>
+    private sealed record SubmitIdVerificationRequest(string IdPhotoKey, string? NameOnId);
 
     /// <param name="Phone">
     /// Blank or omitted routes the code to the account's own email instead — see
@@ -493,7 +551,9 @@ internal static class ProfileEndpoints
         string PostalCode,
         bool IsDefault);
 
-    private sealed record BankAccountResponse(string BankName, string MaskedAccountNumber, string AccountHolderName);
+    /// <param name="BankCode">The bank from the list; <c>null</c> for an account saved before the list, which must be saved again to be paid.</param>
+    private sealed record BankAccountResponse(
+        string BankName, string MaskedAccountNumber, string AccountHolderName, string? BankCode, bool PayoutReady);
 
     private sealed record ProfileResponse(
         string FullName,
@@ -503,5 +563,10 @@ internal static class ProfileEndpoints
         string IdVerificationStatus,
         BankAccountResponse? BankAccount,
         IReadOnlyList<AddressResponse> Addresses,
-        StandingView? Standing = null);
+        StandingView? Standing = null,
+        bool CanSell = false,
+        string? SellingBlocker = null,
+        string? IdName = null,
+        string? BankCheck = null,
+        bool SellerVerificationRequired = false);
 }

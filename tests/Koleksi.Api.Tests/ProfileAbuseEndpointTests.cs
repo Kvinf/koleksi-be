@@ -254,7 +254,7 @@ public sealed class ProfileAbuseEndpointTests(KoleksiApiFactory factory) : IClas
         using var client = factory.CreateClientAs(userId, "media.identity");
         var document = TestData.MediaKey(MediaPurpose.IdentityDocument, userId, "ktp.jpg");
 
-        using var response = await client.PostAsJsonAsync("/api/profile/id-verification", new { idPhotoKey = document });
+        using var response = await client.PostAsJsonAsync("/api/profile/id-verification", new { idPhotoKey = document, nameOnId = "Budi Santoso" });
 
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         (await response.ReadJsonAsync()).GetProperty("idVerificationStatus").GetString().ShouldBe("Pending");
@@ -364,7 +364,7 @@ public sealed class ProfileAbuseEndpointTests(KoleksiApiFactory factory) : IClas
         (await save.ReadJsonAsync()).GetProperty("phoneVerified").GetBoolean().ShouldBeFalse();
 
         using var bank = await client.PostAsJsonAsync(
-            "/api/profile/bank-account", new { bankName = "BCA", accountNumber = "1234567890", accountHolderName = "Budi" });
+            "/api/profile/bank-account", new { bankCode = "014", accountNumber = "1234567890", accountHolderName = "Budi" });
         bank.StatusCode.ShouldBe(HttpStatusCode.OK);
 
         using var reload = await client.GetAsync("/api/profile");

@@ -47,6 +47,9 @@ public sealed class KoleksiOptions
 
     public PaymentOptions Payment { get; init; } = new();
 
+    /// <summary>Seller payouts (disbursement). Off (<c>none</c>) unless a provider is named.</summary>
+    public PayoutOptions Payout { get; init; } = new();
+
     /// <summary>The courier-tracking provider, if one is chosen. Absent means only the buyer's confirmation releases escrow.</summary>
     public DeliveryOptions Delivery { get; init; } = new();
 
@@ -89,6 +92,7 @@ public sealed class KoleksiOptions
         Media.Validate(problems, allowLocalEndpoints);
         Email.Validate(problems);
         Payment.Validate(problems);
+        Payout.Validate(problems);
         Delivery.Validate(problems);
         Simulators.Validate(problems, Stage, allowLocalEndpoints);
         Cors.Validate(problems);
@@ -429,6 +433,78 @@ public sealed class PaymentOptions
     }
 }
 
+/// <summary>The disbursement provider that pays sellers (Kirim DOKU, SNAP API).</summary>
+/// <remarks>
+/// <para>
+/// <b>Sandbox only.</b> This build talks to DOKU's sandbox host and nothing else: <see cref="Validate"/> refuses any other
+/// <see cref="BaseUrl"/>, so a configuration mistake cannot move real money. Going live is a code change, made on purpose.
+/// </para>
+/// <para>
+/// The credentials are not here. <see cref="SecretArn"/> names a Secrets Manager secret holding a JSON object
+/// (<c>clientSecret</c>, <c>privateKeyPem</c>, and the sender details DOKU asks for); it is read at run time with the
+/// Lambda's role and kept in memory only. Until that secret holds real values every payout waits ("not configured"),
+/// without spending its retries.
+/// </para>
+/// </remarks>
+public sealed class PayoutOptions
+{
+    public const string None = "none";
+    public const string DokuSandbox = "doku-sandbox";
+
+    /// <summary>The only host this build will send a disbursement to.</summary>
+    public const string SandboxBaseUrl = "https://api-sandbox.doku.com";
+
+    /// <summary><c>none</c> (payouts wait, or the simulator pays them on dev) or <c>doku-sandbox</c>.</summary>
+    public string Provider { get; init; } = None;
+
+    public string BaseUrl { get; init; } = SandboxBaseUrl;
+
+    /// <summary>The merchant client id for SNAP (<c>X-CLIENT-KEY</c>, <c>X-PARTNER-ID</c>). Not a secret.</summary>
+    public string ClientId { get; init; } = string.Empty;
+
+    /// <summary>Secrets Manager ARN of the JSON credentials. An ARN, never the values.</summary>
+    public string SecretArn { get; init; } = string.Empty;
+
+    /// <summary>SNAP <c>CHANNEL-ID</c> header.</summary>
+    public string ChannelId { get; init; } = "H2H";
+
+    /// <summary>Service code of a transfer, sent with a status check (DOKU's example value; confirm with DOKU).</summary>
+    public string StatusServiceCode { get; init; } = "43";
+
+    /// <summary>Kirim DOKU channel: <c>07</c> bank deposit (takes Bank Indonesia's numeric bank code).</summary>
+    public string ChannelCode { get; init; } = "07";
+
+    public bool IsDoku => string.Equals(Provider, DokuSandbox, StringComparison.Ordinal);
+
+    internal void Validate(List<string> problems)
+    {
+        if (string.Equals(Provider, None, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (!IsDoku)
+        {
+            problems.Add($"{KoleksiOptions.SectionName}:Payout:Provider must be '{None}' or '{DokuSandbox}', not '{Provider}'.");
+            return;
+        }
+
+        if (!string.Equals(BaseUrl.TrimEnd('/'), SandboxBaseUrl, StringComparison.Ordinal))
+        {
+            problems.Add(
+                $"{KoleksiOptions.SectionName}:Payout:BaseUrl must be {SandboxBaseUrl}: this build sends disbursements to DOKU's "
+                + "sandbox only, never to a live host.");
+        }
+
+        KoleksiOptions.RequireText(problems, ClientId, "Payout:ClientId");
+        KoleksiOptions.RequireText(problems, SecretArn, "Payout:SecretArn");
+        if (!string.IsNullOrWhiteSpace(SecretArn) && !SecretArn.StartsWith("arn:aws:secretsmanager:", StringComparison.Ordinal))
+        {
+            problems.Add($"{KoleksiOptions.SectionName}:Payout:SecretArn must be a Secrets Manager ARN; credentials are never configured inline.");
+        }
+    }
+}
+
 /// <summary>
 /// The stand-ins that let an order be walked through payment, shipping and payout by hand while the real payment
 /// gateway, courier and payout provider are not connected.
@@ -476,7 +552,25 @@ public sealed class DeliveryOptions
     /// <summary>Secrets Manager ARN of the API key used to call the provider. An ARN, never the key.</summary>
     public string ApiKeySecretArn { get; init; } = string.Empty;
 
+    /// <summary>
+    /// The webhook key itself, for a stage that supplies it from an SSM String parameter through the Lambda's environment
+    /// (free) instead of a Secrets Manager secret (about $0.40 a month). Wins over <see cref="WebhookSecretArn"/> when set.
+    /// </summary>
+    public string WebhookKey { get; init; } = string.Empty;
+
+    /// <summary>The Biteship API key itself, supplied the same way as <see cref="WebhookKey"/>. Wins over <see cref="ApiKeySecretArn"/>.</summary>
+    public string ApiKey { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Whether a <c>biteship_live.</c> API key may be used. Off unless a stage sets it, so a stage runs against
+    /// Biteship's sandbox (a <c>biteship_test.</c> key) by default and a live key put in the wrong secret is refused
+    /// rather than booking real couriers.
+    /// </summary>
+    public bool AllowLiveKeys { get; init; }
+
     public bool IsConfigured => !string.Equals(Provider, None, StringComparison.OrdinalIgnoreCase);
+
+    public bool IsBiteship => string.Equals(Provider, "biteship", StringComparison.OrdinalIgnoreCase);
 
     internal void Validate(List<string> problems)
     {
@@ -485,8 +579,17 @@ public sealed class DeliveryOptions
             return;
         }
 
-        KoleksiOptions.RequireText(problems, WebhookSecretArn, "Delivery:WebhookSecretArn");
-        RequireArn(problems, WebhookSecretArn, "Delivery:WebhookSecretArn");
+        if (string.IsNullOrWhiteSpace(WebhookKey))
+        {
+            KoleksiOptions.RequireText(problems, WebhookSecretArn, "Delivery:WebhookSecretArn");
+            RequireArn(problems, WebhookSecretArn, "Delivery:WebhookSecretArn");
+        }
+
+        if (IsBiteship && string.IsNullOrWhiteSpace(ApiKey))
+        {
+            // Biteship is called as well as listened to: it books the courier, and asks it back to confirm a webhook.
+            KoleksiOptions.RequireText(problems, ApiKeySecretArn, "Delivery:ApiKeySecretArn");
+        }
 
         if (!string.IsNullOrWhiteSpace(BaseUrl))
         {

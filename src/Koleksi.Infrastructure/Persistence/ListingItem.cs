@@ -34,6 +34,7 @@ internal static class ListingItem
     private const string AuctionReserveAttr = "auctionReservePrice";
     private const string AuctionBuyoutAttr = "auctionBuyoutPrice";
     private const string StockAttr = "stock";
+    private const string WeightAttr = "weightGrams";
     private const string CreatedAtAttr = "createdAt";
     private const string UpdatedAtAttr = "updatedAt";
     private const string PublishedAtAttr = "publishedAt";
@@ -97,6 +98,9 @@ internal static class ListingItem
 
             // Units on offer. Absent on rows written before stock existed, which read as one.
             [StockAttr] = Attr.N(listing.Stock),
+
+            // Weight of one packed unit. Absent on rows written before weights existed, which read as the default.
+            [WeightAttr] = Attr.N(listing.WeightGrams),
             [CreatedAtAttr] = Attr.Instant(listing.CreatedAt),
             [UpdatedAtAttr] = Attr.Instant(listing.UpdatedAt),
             [PublishedAtAttr] = Attr.InstantOrNull(listing.PublishedAt),
@@ -160,6 +164,9 @@ internal static class ListingItem
             auctionBuyoutPrice: item.GetMoneyOrNull(AuctionBuyoutAttr),
             stock: item.TryGetValue(StockAttr, out var stockValue) && stockValue.N is { } stockText
                 ? int.Parse(stockText, System.Globalization.CultureInfo.InvariantCulture)
-                : 1);
+                : 1,
+            weightGrams: item.TryGetValue(WeightAttr, out var weightValue) && weightValue.N is { } weightText
+                ? int.Parse(weightText, System.Globalization.CultureInfo.InvariantCulture)
+                : Listing.DefaultWeightGrams);
     }
 }

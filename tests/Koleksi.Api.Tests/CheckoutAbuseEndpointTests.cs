@@ -73,6 +73,97 @@ public sealed class CheckoutAbuseEndpointTests(KoleksiApiFactory factory) : ICla
         }
     }
 
+    // ─── Idempotency key and address shape ───────────────────────────────────────
+
+    [Fact]
+    public async Task Checkout_without_an_idempotency_key_is_refused_and_creates_nothing()
+    {
+        var buyerId = NewBuyerId();
+        var listing = SeedListing();
+        using var client = factory.CreateClientAs(buyerId, "abuse.nokey");
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/orders/checkout")
+        {
+            Content = JsonContent.Create(CheckoutBody(listing.Id)),
+        };
+        request.Headers.Add(KoleksiApiFactory.NoAutoKeyHeader, "1");
+
+        using var response = await client.SendAsync(request);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await response.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe("request.idempotency_key_required");
+    }
+
+    [Fact]
+    public async Task Cart_checkout_and_payment_retry_without_a_key_are_refused()
+    {
+        using var client = factory.CreateClientAs(NewBuyerId(), "abuse.nokey2");
+
+        using var cart = new HttpRequestMessage(HttpMethod.Post, "/api/cart/checkout") { Content = JsonContent.Create(new { listingIds = SingleBogusId }) };
+        cart.Headers.Add(KoleksiApiFactory.NoAutoKeyHeader, "1");
+        using var cartResponse = await client.SendAsync(cart);
+
+        using var pay = new HttpRequestMessage(HttpMethod.Post, "/api/orders/01J8Z0000000000000000000XX/payment");
+        pay.Headers.Add(KoleksiApiFactory.NoAutoKeyHeader, "1");
+        using var payResponse = await client.SendAsync(pay);
+
+        cartResponse.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        payResponse.StatusCode.ShouldBe(HttpStatusCode.BadRequest, await payResponse.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData("x", "081234567890")]
+    [InlineData("4011", "081234567890")]
+    [InlineData("401111", "081234567890")]
+    [InlineData("40a11", "081234567890")]
+    [InlineData("40111", "1")]
+    [InlineData("40111", "abcdefghij")]
+    [InlineData("40111", "0812345678901234567")]
+    [InlineData("40111", "081234 5678; DROP")]
+    public async Task Checkout_refuses_a_postal_code_or_phone_a_courier_could_not_use(string postalCode, string phone)
+    {
+        var listing = SeedListing();
+        using var client = factory.CreateClientAs(NewBuyerId(), "abuse.badaddr");
+
+        using var response = await client.PostAsJsonAsync("/api/orders/checkout", new
+        {
+            source = "FixedPrice",
+            referenceId = listing.Id,
+            shipTo = new
+            {
+                recipientName = "Rangga Wijaya", phone, street = "Jl. Merdeka No. 1",
+                city = "Bandung", province = "Jawa Barat", postalCode,
+            },
+            courierCode = "jne",
+        });
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await response.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe("checkout.invalid_details");
+    }
+
+    [Theory]
+    [InlineData("081234567890")]
+    [InlineData("+62 812-3456-7890")]
+    [InlineData("(021) 5551234")]
+    public async Task Checkout_accepts_common_indonesian_phone_formats(string phone)
+    {
+        var listing = SeedListing();
+        using var client = factory.CreateClientAs(NewBuyerId(), "abuse.goodphone");
+
+        using var response = await client.PostAsJsonAsync("/api/orders/checkout", new
+        {
+            source = "FixedPrice",
+            referenceId = listing.Id,
+            shipTo = new
+            {
+                recipientName = "Rangga Wijaya", phone, street = "Jl. Merdeka No. 1",
+                city = "Bandung", province = "Jawa Barat", postalCode = "40111",
+            },
+            courierCode = "jne",
+        });
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
     // ─── Open unpaid orders ──────────────────────────────────────────────────────
 
     [Fact]

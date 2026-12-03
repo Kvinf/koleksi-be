@@ -38,6 +38,7 @@ public sealed class CheckoutCartHandler(
     IListingHoldStore holds,
     IPaymentGateway payments,
     AccountStandingService standing,
+    CourierScreen courierScreen,
     PublicIdentityResolver identities,
     ICurrentUser currentUser,
     IClock clock)
@@ -72,6 +73,9 @@ public sealed class CheckoutCartHandler(
         var quantityByListing = (await cart.ListAsync(buyerId, ct).ConfigureAwait(false))
             .ToDictionary(item => item.ListingId, item => item.Quantity, StringComparer.Ordinal);
         var stockByListing = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        // Grams of one unit of each listing, so every seller's parcel can be priced by its real weight.
+        var weightByListing = new Dictionary<string, int>(StringComparer.Ordinal);
 
         // Every seller behind a requested listing that exists, purchasable or not: the shops the
         // buyer could legitimately have named a courier for, even if their item has since sold.
@@ -110,6 +114,7 @@ public sealed class CheckoutCartHandler(
             }
 
             stockByListing[listing.Id] = listing.Stock;
+            weightByListing[listing.Id] = listing.WeightGrams;
             lines.Add(new OrderLine(
                 listing.Id,
                 listing.Title,
@@ -152,10 +157,18 @@ public sealed class CheckoutCartHandler(
 
             if (!courierBySeller.TryGetValue(sellerId, out var courierCode)
                 || string.IsNullOrWhiteSpace(courierCode)
-                || FlatRateCouriers.Find(courierCode) is not { } courier)
+                || FlatRateCouriers.Find(courierCode) is null)
             {
                 throw DomainException.For("order.invalid_courier", "Choose a courier for every seller.");
             }
+
+            await courierScreen.EnsureAvailableAsync(sellerId, command.ShipTo.PostalCode, courierCode, ct).ConfigureAwait(false);
+
+            // The courier's own charge for this seller's whole parcel (every item of theirs in the cart), quoted now.
+            var parcelGrams = lines.Sum(line => weightByListing[line.ListingId] * line.Quantity);
+            var courier = await courierScreen.PriceAsync(
+                sellerId, command.ShipTo.PostalCode, courierCode, parcelGrams, lines.Sum(line => line.LineTotal.Rupiah), ct)
+                .ConfigureAwait(false);
 
             created.Add(Order.Create(buyerId, sellerId, lines, shipTo, courier, clock));
         }
@@ -236,6 +249,10 @@ public sealed record CheckoutCartResult(bool Found, IReadOnlyList<CheckoutCartOr
 }
 
 /// <param name="ShopHandle">The seller's public handle; never the account id behind it.</param>
+/// <param name="ListingIds">
+/// The listings this order holds, so the buyer can be told exactly which ticked items were left out.
+/// Null only on a result replayed from the idempotency store that was saved before the field existed.
+/// </param>
 public sealed record CheckoutCartOrderResult(
     string ShopHandle,
     string OrderId,
@@ -243,12 +260,15 @@ public sealed record CheckoutCartOrderResult(
     long GrandTotalRupiah,
     Uri? PaymentRedirectUrl,
     string? PaymentQrisPayload,
-    bool PaymentUnavailable)
+    bool PaymentUnavailable,
+    IReadOnlyList<string>? ListingIds)
 {
     public static CheckoutCartOrderResult Success(Order order, string shopHandle, PaymentSession session) => new(
         shopHandle, order.Id, order.OrderNumber, order.GrandTotal.Rupiah,
-        session.RedirectUrl, session.QrisPayload, false);
+        session.RedirectUrl, session.QrisPayload, false, ListingsOf(order));
 
     public static CheckoutCartOrderResult PaymentNotAvailable(Order order, string shopHandle) => new(
-        shopHandle, order.Id, order.OrderNumber, order.GrandTotal.Rupiah, null, null, true);
+        shopHandle, order.Id, order.OrderNumber, order.GrandTotal.Rupiah, null, null, true, ListingsOf(order));
+
+    private static IReadOnlyList<string> ListingsOf(Order order) => [.. order.Lines.Select(line => line.ListingId)];
 }

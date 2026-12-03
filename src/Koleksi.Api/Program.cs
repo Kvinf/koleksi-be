@@ -379,10 +379,24 @@ builder.Services.AddInfrastructure(settings);
 var simulators = settings.Simulators.Enabled;
 if (simulators)
 {
-    builder.Services.RemoveAll<IDeliveryTracker>();
-    builder.Services.AddSingleton<IDeliveryTracker, LocalDeliveryTracker>();
-    builder.Services.RemoveAll<IEscrowPayout>();
-    builder.Services.AddSingleton<IEscrowPayout, LocalEscrowPayout>();
+    // A stage with Biteship configured keeps it, as with DOKU below: the courier is then really booked in Biteship's
+    // sandbox and delivery really arrives by its webhook, not from the simulator page.
+    if (!settings.Delivery.IsBiteship)
+    {
+        builder.Services.RemoveAll<IDeliveryTracker>();
+        builder.Services.AddSingleton<IDeliveryTracker, LocalDeliveryTracker>();
+        builder.Services.RemoveAll<IShipmentBooker>();
+        builder.Services.AddSingleton<IShipmentBooker, LocalShipmentBooker>();
+    }
+
+    // A stage with the DOKU sandbox configured keeps it: the payout is then a real sandbox disbursement, not a stand-in.
+    if (!settings.Payout.IsDoku)
+    {
+        builder.Services.RemoveAll<IEscrowPayout>();
+        builder.Services.AddSingleton<IEscrowPayout, LocalEscrowPayout>();
+        builder.Services.RemoveAll<Koleksi.Application.Features.Sellers.IBankNameLookup>();
+        builder.Services.AddSingleton<Koleksi.Application.Features.Sellers.IBankNameLookup, LocalBankNameLookup>();
+    }
 }
 
 #if DEBUG

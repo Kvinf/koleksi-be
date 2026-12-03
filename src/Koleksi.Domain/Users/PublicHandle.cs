@@ -51,13 +51,16 @@ public static class PublicHandle
         "ulasan", "www",
     };
 
-    /// <summary>The prefix no user may claim, because it would read as the platform itself.</summary>
-    private const string PlatformPrefix = "koleksi";
+    /// <summary>
+    /// The prefixes no user may claim, because they would read as the platform itself: its name, and the former name,
+    /// which domains and addresses still carry.
+    /// </summary>
+    private static readonly string[] PlatformPrefixes = ["crade", "koleksi"];
 
     /// <summary>
     /// Whether a free-text name (a display name) would pass for the platform or its staff: a reserved
-    /// word on its own, anything starting with the platform's name, or any word that claims authority.
-    /// Compared on letters and digits only, so <c>Koleksi.id</c>, <c>KOLEKSI official</c> and
+    /// word on its own, anything starting with one of the platform's names, or any word that claims authority.
+    /// Compared on letters and digits only, so <c>Crade.id</c>, <c>KOLEKSI official</c> and
     /// <c>a d m i n</c> are all caught however they are spaced or punctuated.
     /// </summary>
     internal static bool Impersonates(string name) =>
@@ -90,7 +93,7 @@ public static class PublicHandle
 
         var joined = compact.ToString();
         return Reserved.Contains(joined)
-            || joined.StartsWith(PlatformPrefix, StringComparison.Ordinal)
+            || StartsWithPlatformName(joined)
             || words.Exists(AuthorityWords.Contains);
     }
 
@@ -131,14 +134,14 @@ public static class PublicHandle
 
     /// <summary>
     /// Whether a handle, read through look-alike characters and with separators dropped, is a reserved word or starts with
-    /// the platform's name. <c>k0leksi</c>, <c>ko-leksi</c> and <c>4dm1n</c> are all caught.
+    /// one of the platform's names. <c>cr4de</c>, <c>k0leksi</c>, <c>ko-leksi</c> and <c>4dm1n</c> are all caught.
     /// </summary>
     private static bool HandleLooksReserved(string candidate)
     {
         foreach (var reading in LeetReadings(candidate))
         {
             var compact = new string(reading.Where(IsAlphanumeric).ToArray());
-            if (Reserved.Contains(compact) || compact.StartsWith(PlatformPrefix, StringComparison.Ordinal))
+            if (Reserved.Contains(compact) || StartsWithPlatformName(compact))
             {
                 return true;
             }
@@ -146,6 +149,9 @@ public static class PublicHandle
 
         return false;
     }
+
+    private static bool StartsWithPlatformName(string value) =>
+        Array.Exists(PlatformPrefixes, prefix => value.StartsWith(prefix, StringComparison.Ordinal));
 
     /// <summary>Words that, anywhere in a display name, claim to speak for the platform.</summary>
     private static readonly HashSet<string> AuthorityWords = new(StringComparer.Ordinal)
@@ -176,7 +182,7 @@ public static class PublicHandle
         }
 
         if (Reserved.Contains(candidate)
-            || candidate.StartsWith(PlatformPrefix, StringComparison.Ordinal)
+            || StartsWithPlatformName(candidate)
             || HandleLooksReserved(candidate))
         {
             return "handle.reserved";

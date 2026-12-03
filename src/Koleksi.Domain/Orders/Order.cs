@@ -344,16 +344,26 @@ public sealed class Order
         Version++;
     }
 
-    /// <summary>Attaches tracking details and moves the order to shipped.</summary>
-    public void MarkShipped(Shipment shipment, string actingSellerId, IClock clock)
+    /// <summary>
+    /// Refuses unless <paramref name="actingSellerId"/> is the seller and the order is paid and not yet shipped. Called
+    /// before a parcel is booked with a courier, so a booking (which can cost money) is never made for an order
+    /// that could not be marked shipped afterwards.
+    /// </summary>
+    public void EnsureShippable(string actingSellerId)
     {
-        ArgumentNullException.ThrowIfNull(shipment);
         EnsureSeller(actingSellerId);
 
         if (EscrowState != EscrowState.Paid)
         {
             throw DomainException.For("order.not_shippable", $"A {EscrowState} order cannot be marked shipped.");
         }
+    }
+
+    /// <summary>Attaches tracking details and moves the order to shipped.</summary>
+    public void MarkShipped(Shipment shipment, string actingSellerId, IClock clock)
+    {
+        ArgumentNullException.ThrowIfNull(shipment);
+        EnsureShippable(actingSellerId);
 
         if (!string.Equals(shipment.CourierCode, Courier.CourierCode, StringComparison.Ordinal))
         {
@@ -656,7 +666,11 @@ public sealed record ShippingAddress(
 /// <param name="ServiceName">Display name, e.g. <c>JNE REG</c>.</param>
 /// <param name="Cost">Shipping charge.</param>
 /// <param name="EstimatedDays">Quoted transit time, shown as the ETA.</param>
-public sealed record CourierSelection(string CourierCode, string ServiceName, Money Cost, int EstimatedDays);
+/// <param name="PricedForGrams">
+/// The parcel weight the shipping charge was quoted for. The shipping form starts from it, so the courier bills what the
+/// buyer paid. <c>0</c> when the charge came from the flat table or the order predates weights.
+/// </param>
+public sealed record CourierSelection(string CourierCode, string ServiceName, Money Cost, int EstimatedDays, int PricedForGrams = 0);
 
 /// <summary>Tracking details and the proof photos the seller must supply.</summary>
 /// <param name="CourierCode">Must match the buyer's checkout choice.</param>
@@ -668,9 +682,24 @@ public sealed record Shipment(
     string CourierCode,
     string TrackingNumber,
     string PackedParcelPhotoKey,
-    string TrackingLabelPhotoKey,
-    DateOnly ShippedOn)
+    string? TrackingLabelPhotoKey,
+    DateOnly ShippedOn,
+    string? ProviderOrderId = null)
 {
+    /// <summary>
+    /// A shipment whose courier was booked for the seller. The waybill only exists once the booking is made, so there is no
+    /// label for the seller to photograph beforehand: the packed-parcel photo is the proof, and the label photo stays empty.
+    /// </summary>
+    /// <param name="providerOrderId">The aggregator's id for the booking; with it the order page can show the parcel's history and print its label.</param>
+    public static Shipment CreateBooked(
+        string courierCode, string waybill, string packedParcelPhotoKey, DateOnly shippedOn, string? providerOrderId = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(courierCode);
+        ArgumentException.ThrowIfNullOrWhiteSpace(packedParcelPhotoKey);
+
+        return new Shipment(courierCode, NormaliseTracking(waybill), packedParcelPhotoKey, null, shippedOn, providerOrderId);
+    }
+
     /// <summary>
     /// Shortest waybill any supported courier issues. The add-tracking form keeps its
     /// submit button disabled below this length.
@@ -699,6 +728,11 @@ public sealed record Shipment(
                 "The packed-parcel photo and the tracking-label photo must be two different photos.");
         }
 
+        return new Shipment(courierCode, NormaliseTracking(trackingNumber), packedParcelPhotoKey, trackingLabelPhotoKey, shippedOn);
+    }
+
+    private static string NormaliseTracking(string? trackingNumber)
+    {
         var normalised = (trackingNumber ?? string.Empty).Trim().ToUpperInvariant();
         if (normalised.Length < MinTrackingNumberLength)
         {
@@ -714,7 +748,7 @@ public sealed record Shipment(
                 $"A tracking number must be at most {MaxTrackingNumberLength} characters.");
         }
 
-        return new Shipment(courierCode, normalised, packedParcelPhotoKey, trackingLabelPhotoKey, shippedOn);
+        return normalised;
     }
 }
 

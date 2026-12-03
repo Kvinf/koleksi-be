@@ -54,6 +54,15 @@ public static class AdminCapabilities
     /// <summary>Approve or reject an application, or take a store's badge away.</summary>
     public const string StoreVerificationDecide = "admin.store-verification.decide";
 
+    /// <summary>List and open sellers' identity submissions.</summary>
+    public const string IdVerificationRead = "admin.id-verification.read";
+
+    /// <summary>Open a seller's private identity photo (each opening is audited).</summary>
+    public const string IdVerificationDocuments = "admin.id-verification.documents";
+
+    /// <summary>Approve or reject an identity submission.</summary>
+    public const string IdVerificationDecide = "admin.id-verification.decide";
+
     /// <summary>List and open ban appeals.</summary>
     public const string AppealsRead = "admin.appeals.read";
 
@@ -63,10 +72,18 @@ public static class AdminCapabilities
     /// <summary>Lift an account ban without waiting for an appeal.</summary>
     public const string AccountsUnban = "admin.accounts.unban";
 
+    /// <summary>List payouts by status.</summary>
+    public const string PayoutsRead = "admin.payouts.read";
+
+    /// <summary>Put a payout back in the queue.</summary>
+    public const string PayoutsRetry = "admin.payouts.retry";
+
     public static IReadOnlyList<string> All { get; } =
     [
         SessionStart, AuditRead, OverviewRead, DisputesRead, DisputesNote, DisputesResolve, HolidaysRead, HolidaysEdit, BountiesRead, BountiesModerate,
-        StoreVerificationRead, StoreVerificationDocuments, StoreVerificationDecide, AppealsRead, AppealsDecide, AccountsUnban,
+        StoreVerificationRead, StoreVerificationDocuments, StoreVerificationDecide,
+        IdVerificationRead, IdVerificationDocuments, IdVerificationDecide, AppealsRead, AppealsDecide, AccountsUnban,
+        PayoutsRead, PayoutsRetry,
     ];
 }
 

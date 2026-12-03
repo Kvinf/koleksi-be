@@ -43,12 +43,63 @@ internal sealed class LocalDeliveryTracker(IClock clock, IConfiguration configur
 }
 
 /// <summary>
+/// Stands in for a courier booking service so the seller's "book the courier" form can be used on a machine with no
+/// Biteship key. Invents a waybill from the order number; books nothing and calls no one. Registered only with the
+/// simulators and only where Biteship is not configured (see above).
+/// </summary>
+internal sealed class LocalShipmentBooker : IShipmentBooker
+{
+    public bool IsConfigured => true;
+
+    public bool Supports(string courierCode) => true;
+
+    public Task<BookedShipment> BookAsync(ShipmentBookingRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var waybill = $"SIM{request.Reference.Replace("-", string.Empty, StringComparison.Ordinal)}";
+        return Task.FromResult(new BookedShipment($"local-{request.Reference}", waybill));
+    }
+
+    /// <summary>A believable two-step history, so the order page's timeline can be seen without a real courier.</summary>
+    public Task<ShipmentTracking?> GetTrackingAsync(string providerOrderId, CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return Task.FromResult<ShipmentTracking?>(new ShipmentTracking(
+            "allocated",
+            null,
+            [
+                new ShipmentTrackingEvent("confirmed", "Pesanan pengiriman dibuat (simulator lokal)", now.AddMinutes(-5)),
+                new ShipmentTrackingEvent("allocated", "Kurir ditugaskan menjemput paket (simulator lokal)", now),
+            ]));
+    }
+
+    /// <summary>No PDF: the order page prints its own label.</summary>
+    public Task<string?> GetLabelUrlAsync(string providerOrderId, CancellationToken ct) => Task.FromResult<string?>(null);
+}
+
+/// <summary>
+/// Stands in for the bank's name lookup: answers with the holder name the seller typed, so the happy path can be walked
+/// through. An account number ending <c>0000</c> is "no such account" and one ending <c>1111</c> is held by someone else,
+/// so the two refusals can be seen too. Registered only with the simulators and never where DOKU is configured.
+/// </summary>
+internal sealed class LocalBankNameLookup : Koleksi.Application.Features.Sellers.IBankNameLookup
+{
+    public Task<Koleksi.Application.Features.Sellers.BankNameLookup> LookupAsync(
+        string bankCode, string accountNumber, string accountHolderName, CancellationToken ct) =>
+        Task.FromResult(
+            accountNumber.EndsWith("0000", StringComparison.Ordinal) ? Koleksi.Application.Features.Sellers.BankNameLookup.NotFound
+            : accountNumber.EndsWith("1111", StringComparison.Ordinal) ? Koleksi.Application.Features.Sellers.BankNameLookup.Found("SOMEONE ELSE")
+            : Koleksi.Application.Features.Sellers.BankNameLookup.Found(accountHolderName));
+}
+
+/// <summary>
 /// Accepts every payout instantly so the seller's payout list can be seen going from pending to paid. Moves no
 /// money. Registered only with the simulators (see above).
 /// </summary>
 internal sealed class LocalEscrowPayout : IEscrowPayout
 {
-    public Task<PayoutResult> SendAsync(Payout payout, BankAccount? destination, CancellationToken ct)
+    public Task<PayoutResult> SendAsync(Payout payout, PayoutDestination destination, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(payout);
 

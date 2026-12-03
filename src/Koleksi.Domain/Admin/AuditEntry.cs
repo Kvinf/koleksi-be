@@ -211,6 +211,14 @@ public static class AuditActions
     /// <summary>Staff opened one of a store's private documents.</summary>
     public const string StoreVerificationDocumentViewed = "store_verification.document_viewed";
 
+    /// <summary>Staff approved a seller's identity: the KTP photo and the typed name agree.</summary>
+    public const string IdVerificationApproved = "id_verification.approved";
+
+    public const string IdVerificationRejected = "id_verification.rejected";
+
+    /// <summary>Staff opened a seller's private identity photo.</summary>
+    public const string IdVerificationDocumentViewed = "id_verification.document_viewed";
+
     /// <summary>Staff decided a ban appeal: the ban stays.</summary>
     public const string BanAppealUpheld = "ban_appeal.upheld";
 
@@ -219,6 +227,9 @@ public static class AuditActions
 
     /// <summary>Staff lifted an account ban directly, not through an appeal.</summary>
     public const string AccountUnbanned = "account.unbanned";
+
+    /// <summary>Staff put a payout back in the queue (a failed one starts a new transfer).</summary>
+    public const string PayoutRetried = "payout.retried";
 
     public const string HolidayAdded = "holiday.added";
 
@@ -243,9 +254,15 @@ public static class AuditTargets
     /// <summary>A store's verification application. The id is the store owner's account id.</summary>
     public const string StoreVerification = "store_verification";
 
+    /// <summary>A seller's identity submission. The id is the account user id.</summary>
+    public const string IdVerification = "id_verification";
+
     /// <summary>A ban appeal. The id is the appeal's own (BanAppeal.Id).</summary>
     public const string BanAppeal = "ban_appeal";
 
     /// <summary>A marketplace account. The id is the account user id.</summary>
     public const string Account = "account";
+
+    /// <summary>A seller payout. The id is its order id.</summary>
+    public const string Payout = "payout";
 }

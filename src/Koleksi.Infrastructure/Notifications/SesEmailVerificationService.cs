@@ -49,12 +49,12 @@ internal sealed partial class SesEmailVerificationService(
                     {
                         Simple = new Message
                         {
-                            Subject = new Content { Data = "Kode verifikasi Koleksi.id" },
+                            Subject = new Content { Data = "Kode verifikasi Crade" },
                             Body = new Body
                             {
                                 Text = new Content
                                 {
-                                    Data = $"Kode verifikasi Koleksi.id: {code}. Berlaku 5 menit.",
+                                    Data = $"Kode verifikasi Crade: {code}. Berlaku 5 menit.",
                                 },
                             },
                         },

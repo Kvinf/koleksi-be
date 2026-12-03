@@ -75,13 +75,13 @@ public sealed class EscrowAndStandingTests(KoleksiApiFactory factory) : IClassFi
     // The factory is shared by every test in this class, so each test looks only at its own order's payout.
     private List<Payout> PayoutsOf(Order order) => factory.Payouts.All.Where(p => p.OrderId == order.Id).ToList();
 
-    private List<(string OrderId, long AmountRupiah, BankAccount? Destination)> SentFor(Order order) =>
+    private List<(string OrderId, long AmountRupiah, PayoutDestination Destination, string Reference)> SentFor(Order order) =>
         factory.PayoutProvider.Sent.Where(s => s.OrderId == order.Id).ToList();
 
     private async Task SeedBankAccountAsync(string sellerId)
     {
         var profile = UserProfile.CreateEmpty(sellerId, factory.Clock);
-        profile.SetBankAccount(BankAccount.Create("BCA", "1234567890", "Penjual Uji"), factory.Clock);
+        profile.SetBankAccount(BankAccount.ForBank("014", "1234567890", "Penjual Uji"), factory.Clock);
         await factory.Profiles.AddAsync(profile, CancellationToken.None);
     }
 
@@ -381,7 +381,7 @@ public sealed class EscrowAndStandingTests(KoleksiApiFactory factory) : IClassFi
             payout.Amount.ShouldBe(Money.FromRupiah(950_000)); // Rp1.000.000 of items less the 5% fee; shipping is not the seller's
             payout.Fee.ShouldBe(Money.FromRupiah(50_000));
             payout.Status.ShouldBe(PayoutStatus.Paid);
-            SentFor(order).ShouldHaveSingleItem().Destination!.Value.AccountNumber.ShouldBe("1234567890");
+            SentFor(order).ShouldHaveSingleItem().Destination.AccountNumber.ShouldBe("1234567890");
         });
     }
 
@@ -453,7 +453,7 @@ public sealed class EscrowAndStandingTests(KoleksiApiFactory factory) : IClassFi
         using var sellerClient = factory.CreateClientAs(seller, "bank.later.seller");
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/profile/bank-account")
         {
-            Content = JsonContent.Create(new { bankName = "BCA", accountNumber = "1234567890", accountHolderName = "Penjual Uji" }),
+            Content = JsonContent.Create(new { bankCode = "014", accountNumber = "1234567890", accountHolderName = "Penjual Uji" }),
         };
         request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
         (await sellerClient.SendAsync(request)).StatusCode.ShouldBe(HttpStatusCode.OK);

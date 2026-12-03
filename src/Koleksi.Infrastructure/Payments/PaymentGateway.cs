@@ -126,8 +126,7 @@ internal sealed partial class PaymentGateway(
             {
                 amount = request.Amount.Rupiah,
                 invoice_number = InvoiceFor(request.ReferenceId, now),
-                callback_url = options.ReturnUrl,
-
+                callback_url = ReturnUrlFor(options.ReturnUrl, request.ReferenceId),
             },
             payment = new { payment_due_date = dueMinutes },
             customer = new { email = request.BuyerEmail },
@@ -232,6 +231,14 @@ internal sealed partial class PaymentGateway(
     /// </remarks>
     internal static string InvoiceFor(string orderNumber, DateTimeOffset now) =>
         $"{orderNumber}-T{now.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+
+    /// <summary>
+    /// Where DOKU sends the buyer back to: the configured return page with the order number appended, so that page
+    /// knows which order to wait for. The number is not a secret; the page still reads the order through the API as
+    /// the signed-in buyer, which checks ownership.
+    /// </summary>
+    internal static string ReturnUrlFor(string returnUrl, string orderNumber) =>
+        $"{returnUrl}{(returnUrl.Contains('?', StringComparison.Ordinal) ? '&' : '?')}order={Uri.EscapeDataString(orderNumber)}";
 
     /// <summary>The order number inside an invoice number from <see cref="InvoiceFor"/>; a plain one is returned as is.</summary>
     internal static string OrderNumberFrom(string invoice)

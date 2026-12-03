@@ -28,6 +28,20 @@ internal static class PayoutItem
     private const string AttemptsAttr = "attempts";
     private const string LastErrorAttr = "lastError";
     private const string VersionAttr = "version";
+    private const string TransferAttemptAttr = "transferAttempt";
+    private const string UnconfirmedAttr = "unconfirmed";
+    private const string StatusChecksAttr = "statusChecks";
+    private const string DestinationAttr = "destination";
+    private const string DestBankCodeAttr = "bankCode";
+    private const string DestBankNameAttr = "bankName";
+    private const string DestAccountNumberAttr = "accountNumber";
+    private const string DestHolderAttr = "holderName";
+
+    /// <summary>Staff queue of failed payouts. Under a prefix nothing else in the index uses.</summary>
+    public const string FailedState = "PayoutFailed";
+
+    /// <summary>Staff queue of paid payouts.</summary>
+    public const string PaidState = "PayoutPaid";
 
     public static string VersionAttribute => VersionAttr;
 
@@ -57,18 +71,37 @@ internal static class PayoutItem
         item[AttemptsAttr] = Attr.N(payout.Attempts);
         item[LastErrorAttr] = Attr.SOrNull(payout.LastError);
         item[VersionAttr] = Attr.N(payout.Version);
+        item[TransferAttemptAttr] = Attr.N(payout.TransferAttempt);
+        item[UnconfirmedAttr] = Attr.Bool(payout.Unconfirmed);
+        item[StatusChecksAttr] = Attr.N(payout.StatusChecks);
+        if (payout.Destination is { } destination)
+        {
+            // Where the money went. The full number is needed to ask the provider about the transfer; no response reads it
+            // back out (every view masks it).
+            item[DestinationAttr] = Attr.MapValue(new Dictionary<string, AttributeValue>(StringComparer.Ordinal)
+            {
+                [DestBankCodeAttr] = Attr.S(destination.BankCode),
+                [DestBankNameAttr] = Attr.S(destination.BankName),
+                [DestAccountNumberAttr] = Attr.S(destination.AccountNumber),
+                [DestHolderAttr] = Attr.S(destination.AccountHolderName),
+            });
+        }
 
         // The seller's own list of payouts, newest first.
         item[DynamoTable.SellerPk] = Attr.S(DynamoTable.SellerPkValue(payout.SellerId));
         item[DynamoTable.SellerSk] = Attr.S(DynamoTable.SellerSkValue(DynamoTable.PayoutIndexPrefix(), createdAt, payout.OrderId));
 
-        // The sweep's index entry: only while pending, due at the next attempt. A paid or failed payout is
-        // written without it, which removes it from the sweep.
-        if (payout.Status == PayoutStatus.Pending)
+        // One entry in the sparse index, by status. Pending and processing: the sweep's due entry, at the next attempt
+        // (send, or ask the provider). Failed and paid: the staff queues. Each write replaces the last, so a payout is only
+        // ever in one of them, and a failed or paid one is out of the sweep.
+        var (state, at) = payout.Status switch
         {
-            item[DynamoTable.AuctionEndPk] = Attr.S(DynamoTable.AuctionEndPkValue(DueState, DynamoTable.ShardOf(payout.OrderId)));
-            item[DynamoTable.AuctionEndSk] = Attr.S(DynamoTable.AuctionEndSkValue(payout.NextAttemptAt, payout.OrderId));
-        }
+            PayoutStatus.Pending or PayoutStatus.Processing => (DueState, payout.NextAttemptAt),
+            PayoutStatus.Failed => (FailedState, payout.NextAttemptAt),
+            _ => (PaidState, payout.PaidAt ?? payout.CreatedAt),
+        };
+        item[DynamoTable.AuctionEndPk] = Attr.S(DynamoTable.AuctionEndPkValue(state, DynamoTable.ShardOf(payout.OrderId)));
+        item[DynamoTable.AuctionEndSk] = Attr.S(DynamoTable.AuctionEndSkValue(at, payout.OrderId));
 
         return item;
     }
@@ -86,7 +119,18 @@ internal static class PayoutItem
         item.GetStringOrNull(ReferenceAttr),
         item.GetInt(AttemptsAttr),
         item.GetStringOrNull(LastErrorAttr),
-        item.GetLongOrDefault(VersionAttr));
+        item.GetLongOrDefault(VersionAttr),
+        // Rows written before transfers were tracked have none of these: first transfer, nothing in flight.
+        transferAttempt: (int)Math.Max(1, item.GetLongOrDefault(TransferAttemptAttr)),
+        unconfirmed: item.GetBool(UnconfirmedAttr),
+        destination: item.TryGetValue(DestinationAttr, out var stored) && stored.M is { Count: > 0 } map
+            ? new PayoutDestination(
+                map.GetString(DestBankCodeAttr),
+                map.GetString(DestBankNameAttr),
+                map.GetString(DestAccountNumberAttr),
+                map.GetString(DestHolderAttr))
+            : null,
+        statusChecks: (int)item.GetLongOrDefault(StatusChecksAttr));
 }
 
 /// <summary>Stores payouts, one item per order, with a sparse index of the ones waiting to be sent.</summary>
@@ -194,6 +238,82 @@ internal sealed class DynamoPayoutRepository(IAmazonDynamoDB dynamo, DynamoOptio
 
         due.Sort((left, right) => left.NextAttemptAt.CompareTo(right.NextAttemptAt));
         return due.Count > limit ? due.GetRange(0, limit) : due;
+    }
+
+    public async Task UpdateWithAuditAsync(Payout payout, long expectedVersion, Koleksi.Domain.Admin.AuditEntry audit, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(payout);
+        ArgumentNullException.ThrowIfNull(audit);
+
+        var writes = new List<TransactWriteItem>
+        {
+            new()
+            {
+                Put = new Put
+                {
+                    TableName = options.TableName,
+                    Item = PayoutItem.ToItem(payout),
+                    ConditionExpression = "#v = :expected",
+                    ExpressionAttributeNames = new Dictionary<string, string>(StringComparer.Ordinal) { ["#v"] = PayoutItem.VersionAttribute },
+                    ExpressionAttributeValues = new Dictionary<string, AttributeValue>(StringComparer.Ordinal)
+                    {
+                        [":expected"] = Attr.N(expectedVersion),
+                    },
+                },
+            },
+        };
+        writes.AddRange(AuditItems.For(audit, options.TableName));
+
+        try
+        {
+            await dynamo.TransactWriteItemsAsync(new TransactWriteItemsRequest { TransactItems = writes }, ct).ConfigureAwait(false);
+        }
+        catch (TransactionCanceledException cancelled) when (DynamoTransactionConflicts.IsConflict(cancelled))
+        {
+            throw new ConcurrencyConflictException($"Payout for order '{payout.OrderId}' changed since it was read.");
+        }
+    }
+
+    public async Task<IReadOnlyList<Payout>> ListByStatusAsync(PayoutStatus status, int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+
+        var (state, oldestFirst) = status switch
+        {
+            PayoutStatus.Pending or PayoutStatus.Processing => (PayoutItem.DueState, true),
+            PayoutStatus.Failed => (PayoutItem.FailedState, false),
+            _ => (PayoutItem.PaidState, false),
+        };
+
+        var queries = new Task<QueryResponse>[DynamoTable.AuctionShardCount];
+        for (var shard = 0; shard < DynamoTable.AuctionShardCount; shard++)
+        {
+            queries[shard] = dynamo.QueryAsync(
+                new QueryRequest
+                {
+                    TableName = options.TableName,
+                    IndexName = DynamoTable.AuctionEndIndex,
+                    KeyConditionExpression = $"{DynamoTable.AuctionEndPk} = :pk",
+                    ExpressionAttributeValues = new Dictionary<string, AttributeValue>(StringComparer.Ordinal)
+                    {
+                        [":pk"] = Attr.S(DynamoTable.AuctionEndPkValue(state, shard)),
+                    },
+                    Limit = limit,
+                    ScanIndexForward = oldestFirst,
+                },
+                ct);
+        }
+
+        var responses = await Task.WhenAll(queries).ConfigureAwait(false);
+        var found = responses.SelectMany(response => response.Items ?? []).Select(PayoutItem.ToDomain);
+        var ordered = state switch
+        {
+            PayoutItem.PaidState => found.OrderByDescending(p => p.PaidAt ?? p.CreatedAt),
+            PayoutItem.FailedState => found.OrderByDescending(p => p.NextAttemptAt),
+            _ => found.OrderBy(p => p.NextAttemptAt),
+        };
+
+        return [.. ordered.Take(limit)];
     }
 
     public async Task<Page<Payout>> ListForSellerAsync(string sellerId, string? cursor, int limit, CancellationToken ct)

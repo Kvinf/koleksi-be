@@ -152,9 +152,68 @@ public sealed class ProfileProvinceAndBoundsTests(KoleksiApiFactory factory) : I
         (await refused.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe(code);
 
         var ok = Row();
-        ok[field] = new string('x', tooLong - 1);
+
+        // A phone must also be a dialable number, so its "just inside the limit" value is a long, formatted one.
+        ok[field] = field == "phone" ? "+62 (812) 3456-7890" : new string('x', tooLong - 1);
         using var accepted = await SaveAsync(client, ok);
         accepted.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    // --- Phone shape ----------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("12")]
+    [InlineData("1234567")]
+    [InlineData("abcdefghij")]
+    [InlineData("0812 345; DROP")]
+    [InlineData("1234567890123456")]
+    [InlineData("08123+45678")]
+    public async Task An_address_phone_a_courier_could_not_dial_is_refused(string phone)
+    {
+        using var client = factory.CreateClientAs(NewUserId(), "phone.bad");
+
+        using var response = await SaveAsync(client, Row(phone: phone));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        (await response.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe("profile.address_phone_invalid");
+    }
+
+    [Theory]
+    [InlineData("081234567890")]
+    [InlineData("+62 812-3456-7890")]
+    [InlineData("(021) 5551234")]
+    [InlineData("12345678")]
+    public async Task Common_indonesian_phone_formats_are_accepted(string phone)
+    {
+        using var client = factory.CreateClientAs(NewUserId(), "phone.good");
+
+        using var response = await SaveAsync(client, Row(phone: phone));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task A_phone_stored_before_the_rule_can_be_saved_again_untouched_but_not_changed_to_another_bad_one()
+    {
+        var userId = NewUserId();
+        var legacy = new Address("legacy-phone-id", "Rumah", "Budi", "12", "Jl. Lama 1", "Bandung", "Jawa Barat", "40123", true);
+        var profile = UserProfile.CreateEmpty(userId, new MutableClock());
+        profile.UpdateDetails("Budi Lama", [legacy], new MutableClock());
+        await factory.Profiles.AddAsync(profile, CancellationToken.None);
+        using var client = factory.CreateClientAs(userId, "phone.legacy");
+
+        // Renaming the person, with the old address sent back exactly as stored, must not be blocked.
+        using var resave = await SaveAsync(client, Row(id: "legacy-phone-id", phone: "12", line: "Jl. Lama 1"));
+        resave.StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        // Editing that phone to another bad value, or adding a new row with a bad one, is refused.
+        using var changed = await SaveAsync(client, Row(id: "legacy-phone-id", phone: "34", line: "Jl. Lama 1"));
+        changed.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        (await changed.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe("profile.address_phone_invalid");
+
+        // Fixing it works, and then the strict rule applies to it.
+        using var fixedUp = await SaveAsync(client, Row(id: "legacy-phone-id", phone: "081234567890", line: "Jl. Lama 1"));
+        fixedUp.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
     [Fact]
@@ -170,23 +229,38 @@ public sealed class ProfileProvinceAndBoundsTests(KoleksiApiFactory factory) : I
     }
 
     [Fact]
-    public async Task An_oversized_bank_name_or_holder_is_refused()
+    public async Task A_bank_not_on_the_list_a_bad_number_or_an_oversized_holder_is_refused_with_its_own_code()
     {
         using var client = factory.CreateClientAs(NewUserId(), "bounds.bank");
 
-        using var bank = await client.PostAsJsonAsync(
-            "/api/profile/bank-account",
-            new { bankName = new string('b', BankAccount.MaxBankNameLength + 1), accountNumber = "1234567890", accountHolderName = "Budi" });
-        bank.StatusCode.ShouldBe(HttpStatusCode.Conflict);
-        (await bank.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe("profile.bank_account_invalid");
+        // A free-text bank name is no longer accepted: the bank is picked from the list by its code.
+        using var freeText = await client.PostAsJsonAsync(
+            "/api/profile/bank-account", new { bankName = "BCA", accountNumber = "1234567890", accountHolderName = "Budi" });
+        freeText.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await freeText.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe("profile.bank_account_invalid");
+
+        using var unknown = await client.PostAsJsonAsync(
+            "/api/profile/bank-account", new { bankCode = "999", accountNumber = "1234567890", accountHolderName = "Budi" });
+        unknown.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        (await unknown.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe("profile.bank_unknown");
+
+        using var number = await client.PostAsJsonAsync(
+            "/api/profile/bank-account", new { bankCode = "014", accountNumber = "12345A7890", accountHolderName = "Budi" });
+        (await number.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe("profile.bank_number_invalid");
 
         using var holder = await client.PostAsJsonAsync(
             "/api/profile/bank-account",
-            new { bankName = "BCA", accountNumber = "1234567890", accountHolderName = new string('h', BankAccount.MaxAccountHolderNameLength + 1) });
+            new { bankCode = "014", accountNumber = "1234567890", accountHolderName = new string('h', BankAccount.MaxPayoutHolderNameLength + 1) });
         holder.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        (await holder.ReadJsonAsync()).GetProperty("code").GetString().ShouldBe("profile.bank_holder_invalid");
 
         using var fine = await client.PostAsJsonAsync(
-            "/api/profile/bank-account", new { bankName = "BCA", accountNumber = "1234567890", accountHolderName = "Budi" });
+            "/api/profile/bank-account", new { bankCode = "014", accountNumber = "1234 5678-90", accountHolderName = "Budi" });
         fine.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var bank = (await fine.ReadJsonAsync()).GetProperty("bankAccount");
+        bank.GetProperty("bankName").GetString().ShouldBe("BCA");
+        bank.GetProperty("bankCode").GetString().ShouldBe("014");
+        bank.GetProperty("payoutReady").GetBoolean().ShouldBeTrue();
+        bank.GetProperty("maskedAccountNumber").GetString().ShouldBe("••••••7890");
     }
 }

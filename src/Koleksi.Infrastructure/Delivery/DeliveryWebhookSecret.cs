@@ -26,6 +26,12 @@ internal sealed class DeliveryWebhookSecret(IAmazonSecretsManager secrets, Deliv
             return ready;
         }
 
+        // Supplied inline (from a free SSM parameter via the environment): nothing to fetch, nothing that can fail.
+        if (!string.IsNullOrWhiteSpace(options.WebhookKey))
+        {
+            return cached = System.Text.Encoding.UTF8.GetBytes(options.WebhookKey.Trim());
+        }
+
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -57,6 +63,22 @@ internal sealed class DeliveryWebhookSecret(IAmazonSecretsManager secrets, Deliv
             gate.Release();
         }
     }
+}
+
+/// <summary>The stand-in for a stage with no booking service: the seller books the courier and types the waybill.</summary>
+internal sealed class NotConfiguredShipmentBooker : IShipmentBooker
+{
+    public bool IsConfigured => false;
+
+    public bool Supports(string courierCode) => false;
+
+    public Task<BookedShipment> BookAsync(ShipmentBookingRequest request, CancellationToken ct) =>
+        throw new ShipmentBookingException("shipment.booking_unavailable", "No courier booking service is configured in this stage.");
+
+    public Task<ShipmentTracking?> GetTrackingAsync(string providerOrderId, CancellationToken ct) =>
+        Task.FromResult<ShipmentTracking?>(null);
+
+    public Task<string?> GetLabelUrlAsync(string providerOrderId, CancellationToken ct) => Task.FromResult<string?>(null);
 }
 
 /// <summary>The stand-in for a stage with no provider: its tracker never claims to track, and it has no webhooks.</summary>

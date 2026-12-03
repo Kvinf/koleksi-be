@@ -102,6 +102,15 @@ public interface IProfileRepository
     /// <summary>Saves a profile, failing if it changed since it was read.</summary>
     /// <exception cref="ConcurrencyConflictException">The profile changed concurrently.</exception>
     Task UpdateAsync(UserProfile profile, long expectedVersion, CancellationToken ct);
+
+    /// <summary>
+    /// Saves a staff decision on an identity submission and its audit entry in one transaction, conditional on the version staff read.
+    /// </summary>
+    /// <exception cref="ConcurrencyConflictException">The profile changed since staff opened it (the seller may have resubmitted).</exception>
+    Task DecideIdVerificationAsync(UserProfile profile, long expectedVersion, Koleksi.Domain.Admin.AuditEntry audit, CancellationToken ct);
+
+    /// <summary>Profiles whose identity submission waits for staff, newest first. One indexed read, never a scan.</summary>
+    Task<IReadOnlyList<UserProfile>> ListPendingIdVerificationsAsync(int limit, CancellationToken ct);
 }
 
 /// <summary>Reads categories and their filter schemas.</summary>

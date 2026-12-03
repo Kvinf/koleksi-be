@@ -71,6 +71,11 @@ internal static class CartEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (Require(http, out var cartKey) is { } missingKey)
+        {
+            return missingKey;
+        }
+
         if (request.ListingIds is not { Count: > 0 })
         {
             return Results.BadRequest(new { code = "cart.checkout_empty" });
@@ -108,7 +113,7 @@ internal static class CartEndpoints
         // the first result. No key, no protection.
         var result = await idempotency.RunOnceAsync(
             $"cart.checkout:{user.RequireUserId()}",
-            Read(http),
+            cartKey,
             TimeSpan.FromMinutes(10),
             () => handler.HandleAsync(command, ct),
             ct,
@@ -134,6 +139,7 @@ internal static class CartEndpoints
                 paymentRedirectUrl = order.PaymentRedirectUrl?.ToString(),
                 paymentQrisPayload = order.PaymentQrisPayload,
                 paymentUnavailable = order.PaymentUnavailable,
+                listingIds = order.ListingIds,
             }),
         });
     }

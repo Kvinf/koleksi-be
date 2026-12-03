@@ -13,7 +13,15 @@ public enum IdVerificationStatus
     None = 0,
     Pending = 1,
     Verified = 2,
+
+    /// <summary>Staff looked and the document or name did not check out. The account may submit again.</summary>
+    Rejected = 3,
 }
+
+/// <summary>What the bank's own records said about one account, kept so the name check is not repeated on every read.</summary>
+/// <param name="Fingerprint"><see cref="BankAccount.Fingerprint"/> of the account that was asked about.</param>
+/// <param name="RegisteredName">The holder name the bank gave back, never what the seller typed.</param>
+public sealed record BankNameCheck(string Fingerprint, string RegisteredName, DateTimeOffset CheckedAt);
 
 /// <summary>
 /// A buyer or seller's account details: identity, shipping addresses, and the two
@@ -68,7 +76,53 @@ public sealed class UserProfile
     /// </summary>
     public string? IdDocumentKey { get; private set; }
 
+    /// <summary>The name the seller says is on their identity card. Staff compare it with the photo; never in a public response.</summary>
+    public string? IdName { get; private set; }
+
     public BankAccount? BankAccount { get; private set; }
+
+    /// <summary>The bank's answer for <see cref="BankAccount"/>, or <c>null</c> when none was asked for the current account.</summary>
+    public BankNameCheck? BankCheck { get; private set; }
+
+    /// <summary>
+    /// Whether this account may publish a listing: the identity was verified by staff, the bank account can receive payouts,
+    /// the bank itself named the holder of exactly this account, and that name is the one on the identity card.
+    /// </summary>
+    public bool CanSell =>
+        IdVerificationStatus == IdVerificationStatus.Verified
+        && BankAccount is { CanReceivePayouts: true } account
+        && BankCheck is { } check
+        && check.Fingerprint == account.Fingerprint
+        && PersonNameMatch.Matches(IdName, check.RegisteredName);
+
+    /// <summary>The first thing still missing before <see cref="CanSell"/>, as a stable code; <c>null</c> when nothing is.</summary>
+    public string? SellingBlocker
+    {
+        get
+        {
+            if (IdVerificationStatus != IdVerificationStatus.Verified)
+            {
+                return IdVerificationStatus switch
+                {
+                    IdVerificationStatus.Pending => "seller.id_pending",
+                    IdVerificationStatus.Rejected => "seller.id_rejected",
+                    _ => "seller.id_required",
+                };
+            }
+
+            if (BankAccount is not { CanReceivePayouts: true } account)
+            {
+                return "seller.bank_required";
+            }
+
+            if (BankCheck is not { } check || check.Fingerprint != account.Fingerprint)
+            {
+                return "seller.bank_unchecked";
+            }
+
+            return PersonNameMatch.Matches(IdName, check.RegisteredName) ? null : "seller.name_mismatch";
+        }
+    }
 
     public IReadOnlyList<Address> Addresses => _addresses;
 
@@ -101,7 +155,9 @@ public sealed class UserProfile
         DateTimeOffset createdAt,
         DateTimeOffset updatedAt,
         long version,
-        string? idDocumentKey = null)
+        string? idDocumentKey = null,
+        string? idName = null,
+        BankNameCheck? bankCheck = null)
     {
         var profile = new UserProfile(id, createdAt)
         {
@@ -111,6 +167,8 @@ public sealed class UserProfile
             AvatarKey = avatarKey,
             IdVerificationStatus = idVerificationStatus,
             IdDocumentKey = idDocumentKey,
+            IdName = idName,
+            BankCheck = bankCheck,
             BankAccount = bankAccount,
             UpdatedAt = updatedAt,
             Version = version,
@@ -214,8 +272,57 @@ public sealed class UserProfile
     {
         ArgumentNullException.ThrowIfNull(clock);
 
+        // A different account is a different question for the bank. The old answer says nothing about it.
+        if (BankCheck is { } check && check.Fingerprint != account.Fingerprint)
+        {
+            BankCheck = null;
+        }
+
         BankAccount = account;
         Touch(clock);
+    }
+
+    /// <summary>Records the holder name the bank returned for the current account.</summary>
+    public void RecordBankNameCheck(string registeredName, IClock clock)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(registeredName);
+        ArgumentNullException.ThrowIfNull(clock);
+
+        if (BankAccount is not { } account)
+        {
+            throw DomainException.For("profile.bank_required", "Save a bank account first.");
+        }
+
+        BankCheck = new BankNameCheck(account.Fingerprint, registeredName.Trim(), clock.UtcNow);
+        Touch(clock);
+    }
+
+    /// <summary>Staff found the document genuine and the typed name the one on it.</summary>
+    public void ApproveIdVerification(IClock clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        RequirePendingId();
+
+        IdVerificationStatus = IdVerificationStatus.Verified;
+        Touch(clock);
+    }
+
+    /// <summary>Staff found the document or the typed name wrong. The account may submit again.</summary>
+    public void RejectIdVerification(IClock clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        RequirePendingId();
+
+        IdVerificationStatus = IdVerificationStatus.Rejected;
+        Touch(clock);
+    }
+
+    private void RequirePendingId()
+    {
+        if (IdVerificationStatus != IdVerificationStatus.Pending)
+        {
+            throw DomainException.For("profile.id_not_pending", "There is no identity submission waiting for a decision.");
+        }
     }
 
     /// <summary>
@@ -234,10 +341,19 @@ public sealed class UserProfile
     /// The private-bucket key of the uploaded document. A resubmission replaces it: the latest
     /// upload is the one a reviewer should look at.
     /// </param>
-    public void SubmitIdVerification(string idDocumentKey, IClock clock)
+    /// <param name="nameOnId">The name as printed on the card, which staff compare with the photo.</param>
+    public void SubmitIdVerification(string idDocumentKey, string nameOnId, IClock clock)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(idDocumentKey);
         ArgumentNullException.ThrowIfNull(clock);
+
+        var name = string.Join(' ', (nameOnId ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        if (PersonNameMatch.Words(name).Count == 0
+            || name.Length > Koleksi.Domain.Users.BankAccount.MaxAccountHolderNameLength
+            || !name.All(c => char.IsAsciiLetter(c) || c is ' ' or '.' or ',' or '\'' or '-'))
+        {
+            throw DomainException.For("profile.id_name_invalid", "Enter the name exactly as printed on your ID card, letters only.");
+        }
 
         if (IdVerificationStatus == IdVerificationStatus.Verified)
         {
@@ -246,6 +362,7 @@ public sealed class UserProfile
         }
 
         IdDocumentKey = idDocumentKey;
+        IdName = name;
         IdVerificationStatus = IdVerificationStatus.Pending;
         Touch(clock);
     }

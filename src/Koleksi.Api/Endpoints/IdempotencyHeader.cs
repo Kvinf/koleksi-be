@@ -21,4 +21,16 @@ internal static class IdempotencyHeader
         var value = request.Headers[Name].ToString();
         return string.IsNullOrWhiteSpace(value) || value.Length > 128 ? null : value;
     }
+
+    /// <summary>
+    /// For endpoints that create orders or start a payment: the key is mandatory, because without one a
+    /// retry or double-tap repeats the side effect. Returns the key, or the 400 to send back.
+    /// </summary>
+    public static IResult? Require(HttpRequest request, out string key)
+    {
+        key = Read(request) ?? string.Empty;
+        return key.Length > 0
+            ? null
+            : Results.BadRequest(new { code = "request.idempotency_key_required" });
+    }
 }

@@ -1,4 +1,5 @@
 using Koleksi.Application.Abstractions;
+using Koleksi.Domain.Admin;
 using Koleksi.Domain.Users;
 
 namespace Koleksi.Api.Tests.Fakes;
@@ -12,7 +13,7 @@ namespace Koleksi.Api.Tests.Fakes;
 /// handler's mutation appear "saved" without the write path — and its version check —
 /// ever running.
 /// </remarks>
-public sealed class FakeProfileRepository : FakeAdapter, IProfileRepository
+public sealed class FakeProfileRepository(Action<AuditEntry>? onAudit = null) : FakeAdapter, IProfileRepository
 {
     private readonly Dictionary<string, UserProfile> _profiles = new(StringComparer.Ordinal);
 
@@ -49,6 +50,36 @@ public sealed class FakeProfileRepository : FakeAdapter, IProfileRepository
         return Task.CompletedTask;
     }
 
+    public Task DecideIdVerificationAsync(UserProfile profile, long expectedVersion, AuditEntry audit, CancellationToken ct)
+    {
+        ThrowIfFailing();
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(audit);
+
+        if (!_profiles.TryGetValue(profile.Id, out var stored) || stored.Version != expectedVersion)
+        {
+            throw new ConcurrencyConflictException($"Profile for '{profile.Id}' changed concurrently.");
+        }
+
+        _profiles[profile.Id] = Copy(profile);
+        onAudit?.Invoke(audit);
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<UserProfile>> ListPendingIdVerificationsAsync(int limit, CancellationToken ct)
+    {
+        ThrowIfFailing();
+        IReadOnlyList<UserProfile> pending =
+        [
+            .. _profiles.Values
+                .Where(p => p.IdVerificationStatus == IdVerificationStatus.Pending)
+                .OrderByDescending(p => p.UpdatedAt)
+                .Take(limit)
+                .Select(Copy),
+        ];
+        return Task.FromResult(pending);
+    }
+
     private static UserProfile Copy(UserProfile profile) => UserProfile.Rehydrate(
         profile.Id,
         profile.FullName,
@@ -61,5 +92,7 @@ public sealed class FakeProfileRepository : FakeAdapter, IProfileRepository
         profile.CreatedAt,
         profile.UpdatedAt,
         profile.Version,
-        profile.IdDocumentKey);
+        profile.IdDocumentKey,
+        profile.IdName,
+        profile.BankCheck);
 }

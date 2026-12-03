@@ -217,7 +217,7 @@ public sealed class ProfileEndpointTests(KoleksiApiFactory factory) : IClassFixt
 
         using var response = await client.PostAsJsonAsync("/api/profile/bank-account", new
         {
-            bankName = "BCA",
+            bankCode = "014",
             accountNumber = "1234567890",
             accountHolderName = "Budi Kolektor",
         });
