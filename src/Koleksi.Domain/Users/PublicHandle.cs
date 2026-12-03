@@ -51,8 +51,11 @@ public static class PublicHandle
         "ulasan", "www",
     };
 
-    /// <summary>The prefix no user may claim, because it would read as the platform itself.</summary>
-    private const string PlatformPrefix = "koleksi";
+    /// <summary>
+    /// The prefixes no user may claim, because they would read as the platform itself: its name, and the former name,
+    /// which domains and addresses still carry.
+    /// </summary>
+    private static readonly string[] PlatformPrefixes = ["crade", "koleksi"];
 
     /// <summary>
     /// Whether a free-text name (a display name) would pass for the platform or its staff: a reserved
@@ -90,7 +93,7 @@ public static class PublicHandle
 
         var joined = compact.ToString();
         return Reserved.Contains(joined)
-            || joined.StartsWith(PlatformPrefix, StringComparison.Ordinal)
+            || StartsWithPlatformName(joined)
             || words.Exists(AuthorityWords.Contains);
     }
 
@@ -138,7 +141,7 @@ public static class PublicHandle
         foreach (var reading in LeetReadings(candidate))
         {
             var compact = new string(reading.Where(IsAlphanumeric).ToArray());
-            if (Reserved.Contains(compact) || compact.StartsWith(PlatformPrefix, StringComparison.Ordinal))
+            if (Reserved.Contains(compact) || StartsWithPlatformName(compact))
             {
                 return true;
             }
@@ -152,6 +155,9 @@ public static class PublicHandle
     {
         "admin", "administrator", "moderator", "staff", "support", "official", "system",
     };
+
+    private static bool StartsWithPlatformName(string value) =>
+        Array.Exists(PlatformPrefixes, prefix => value.StartsWith(prefix, StringComparison.Ordinal));
 
     /// <summary>
     /// Trims and lower-cases <paramref name="raw"/> and checks it against every handle rule.
@@ -176,7 +182,7 @@ public static class PublicHandle
         }
 
         if (Reserved.Contains(candidate)
-            || candidate.StartsWith(PlatformPrefix, StringComparison.Ordinal)
+            || StartsWithPlatformName(candidate)
             || HandleLooksReserved(candidate))
         {
             return "handle.reserved";

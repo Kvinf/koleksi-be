@@ -40,6 +40,9 @@ public sealed class PublicIdentityTests
     [InlineData("koleksi")]
     [InlineData("koleksi-official")]
     [InlineData("koleksiid")]
+    [InlineData("crade")]
+    [InlineData("Crade-Official")]
+    [InlineData("cradeid")]
     public void A_reserved_handle_or_one_that_poses_as_the_platform_is_refused(string raw) =>
         PublicHandle.TryNormalize(raw, out _).ShouldBe("handle.reserved");
 
@@ -50,6 +53,9 @@ public sealed class PublicIdentityTests
     [InlineData("ko1eksi")]
     [InlineData("ko-leksi")]
     [InlineData("k_o_l_e_k_s_i")]
+    [InlineData("cr4de")]
+    [InlineData("cr4d3")]
+    [InlineData("c-r-a-d-e")]
     [InlineData("4dmin")]
     [InlineData("4dm1n")]
     [InlineData("adm1n")]
