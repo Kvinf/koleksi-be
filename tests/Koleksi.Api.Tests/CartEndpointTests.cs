@@ -65,7 +65,7 @@ public sealed class CartEndpointTests(KoleksiApiFactory factory) : IClassFixture
         var text = await response.ReadTextAsync();
         ShouldCarryNoAccountIdentity(text);
 
-        var rows = JsonDocument.Parse(text).RootElement.GetProperty("items").EnumerateArray().ToList();
+        var rows = JsonElement.Parse(text).GetProperty("items").EnumerateArray().ToList();
         rows.Count.ShouldBe(2);
         rows.Single(row => row.GetProperty("listingId").GetString() == first.Id)
             .GetProperty("shopHandle").GetString().ShouldBe(factory.PublicHandleOf(TestData.SellerId));
@@ -93,7 +93,7 @@ public sealed class CartEndpointTests(KoleksiApiFactory factory) : IClassFixture
         var text = await response.ReadTextAsync();
         ShouldCarryNoAccountIdentity(text);
 
-        var returned = JsonDocument.Parse(text).RootElement.GetProperty("orders").EnumerateArray()
+        var returned = JsonElement.Parse(text).GetProperty("orders").EnumerateArray()
             .Select(order => order.GetProperty("shopHandle").GetString()).ToList();
         returned.ShouldBe([handleA, handleB], ignoreOrder: true);
 

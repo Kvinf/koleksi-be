@@ -45,7 +45,7 @@ public sealed class OrderCancelAndPrivacyTests(KoleksiApiFactory factory) : ICla
     }
 
     private async Task<System.Text.Json.JsonElement> DetailAsync(string userId, string username, string orderId) =>
-        System.Text.Json.JsonDocument.Parse(await WireAsync(userId, username, orderId)).RootElement.GetProperty("order");
+        System.Text.Json.JsonElement.Parse(await WireAsync(userId, username, orderId)).GetProperty("order");
 
     // --- S-02: the address stays with the buyer until the order is paid -------------------------
 

@@ -115,7 +115,7 @@ public sealed class SuggestEndpointTests : IClassFixture<KoleksiApiFactory>
         raw.ShouldNotContain(SellerEmail);
         raw.ToLowerInvariant().ShouldNotContain("seller");
 
-        var item = Items(JsonDocument.Parse(raw).RootElement).First();
+        var item = Items(JsonElement.Parse(raw)).First();
         // photoKey is left out when a listing has no photo: the API omits null properties.
         item.EnumerateObject().Select(property => property.Name).ShouldBe(
             ["id", "title", "categorySlug", "priceRupiah", "format"], ignoreOrder: true);
