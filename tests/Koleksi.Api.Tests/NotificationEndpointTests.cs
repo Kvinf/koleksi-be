@@ -55,6 +55,8 @@ public sealed class NotificationEndpointTests(KoleksiApiFactory factory) : IClas
         using var marked = await seller.PostAsJsonAsync("/api/notifications/read", new { ids = new[] { rows[0].Id } });
         marked.StatusCode.ShouldBe(HttpStatusCode.NoContent);
 
+        // Ids order by their millisecond; two made on the frozen clock sort at random, so let time pass as it would.
+        factory.Clock.Advance(TimeSpan.FromSeconds(1));
         await StartAsync(buyer, listing, "Kak?");
 
         var after = factory.Notifications.For(TestData.SellerId).Where(row => row.SubjectId == conversationId).ToList();
