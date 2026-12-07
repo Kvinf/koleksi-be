@@ -98,7 +98,7 @@ public sealed class CartEndpointTests(KoleksiApiFactory factory) : IClassFixture
         returned.ShouldBe([handleA, handleB], ignoreOrder: true);
 
         // The cart page tells an ordered item from a skipped one by these.
-        var ordered = JsonDocument.Parse(text).RootElement.GetProperty("orders").EnumerateArray()
+        var ordered = JsonElement.Parse(text).GetProperty("orders").EnumerateArray()
             .SelectMany(order => order.GetProperty("listingIds").EnumerateArray())
             .Select(id => id.GetString()).ToList();
         ordered.ShouldBe([first.Id, second.Id], ignoreOrder: true);
