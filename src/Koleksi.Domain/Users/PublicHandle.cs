@@ -159,6 +159,9 @@ public static class PublicHandle
         "admin", "administrator", "moderator", "staff", "support", "official", "system",
     };
 
+    private static bool StartsWithPlatformName(string value) =>
+        Array.Exists(PlatformPrefixes, prefix => value.StartsWith(prefix, StringComparison.Ordinal));
+
     /// <summary>
     /// Trims and lower-cases <paramref name="raw"/> and checks it against every handle rule.
     /// </summary>
