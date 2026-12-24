@@ -81,6 +81,30 @@ public sealed class AuctionEndpointTests(KoleksiApiFactory factory) : IClassFixt
     }
 
     [Fact]
+    public async Task The_bidder_who_loses_the_lead_gets_one_unread_notice_that_never_names_the_rival()
+    {
+        var (listingId, listing) = Seed();
+        var (first, second) = (Guid.NewGuid().ToString(), Guid.NewGuid().ToString());
+        using var leader = factory.CreateClientAs(first, "leader-one");
+        using var rival = factory.CreateClientAs(second, "rival-two");
+
+        long amount = 4_000_000;
+        foreach (var client in new[] { leader, rival, leader, rival })
+        {
+            using var response = await client.PostBidAsync(listingId, amount);
+            response.StatusCode.ShouldBe(HttpStatusCode.OK);
+            amount += 500_000;
+        }
+
+        // Outbid twice without reading the bell in between: still one row.
+        var notice = factory.Notifications.For(first).ShouldHaveSingleItem();
+        notice.Kind.ShouldBe(Koleksi.Domain.Notifications.NotificationKind.AuctionOutbid);
+        notice.SubjectId.ShouldBe(listingId);
+        notice.Title.ShouldBe(listing.Title);
+        notice.Actor.ShouldBeNull();
+    }
+
+    [Fact]
     public async Task A_bid_that_does_not_clear_the_next_minimum_is_refused_outright()
     {
         var (listingId, _) = Seed();

@@ -17,6 +17,9 @@ public enum NotificationKind
 
     /// <summary>The person's own auction closed with a winner.</summary>
     AuctionSold,
+
+    /// <summary>Someone bid higher on an auction the person was leading.</summary>
+    AuctionOutbid,
 }
 
 /// <summary>
@@ -144,6 +147,10 @@ public sealed class Notification
             Title = title,
             AmountRupiah = priceRupiah,
         };
+
+    /// <summary>Someone else took the lead in an auction this person was leading. Never says who.</summary>
+    public static Notification ForOutbid(string userId, string listingId, string title, string href, DateTimeOffset now) =>
+        new(EntityId.New(now), Require(userId), NotificationKind.AuctionOutbid, Require(listingId), href, now) { Title = title };
 
     /// <summary>Rebuilds a stored row. Persistence only.</summary>
     public static Notification Rehydrate(

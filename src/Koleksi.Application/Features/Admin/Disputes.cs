@@ -4,6 +4,7 @@ using Koleksi.Domain.Admin;
 using Koleksi.Domain.Common;
 using Koleksi.Domain.Messaging;
 using Koleksi.Domain.Orders;
+using Koleksi.Domain.Users;
 using Microsoft.Extensions.Logging;
 
 namespace Koleksi.Application.Features.Admin;
@@ -616,28 +617,38 @@ public sealed class SettleRemainderHandler(
         DomainException.For("dispute.remainder_not_held", "This refund has no held remainder to settle.");
 }
 
-/// <summary>
-/// The overview page. <b>Milestone 1: only the dispute fields are real.</b> Reports, appeals, ID checks, payouts, listings and
-/// the money figures are zero or empty until the milestones that own them; the page copes (it shows an all-clear for the queues).
-/// </summary>
-public sealed class GetOverviewHandler(IDisputeAdminStore store)
+/// <summary>The overview page: how much waits in each queue. See <see cref="OverviewViewDto"/> for what is left out.</summary>
+public sealed class GetOverviewHandler(
+    IDisputeAdminStore store,
+    IBanAppealRepository appeals,
+    IProfileRepository profiles,
+    IPayoutRepository payouts)
 {
+    private const int MaxCounted = 100;
+
     public async Task<OverviewViewDto> HandleAsync(CancellationToken ct)
     {
-        var open = await store.ListOpenAsync(DisputeLookup.MaxOpen, ct).ConfigureAwait(false);
+        var openTask = store.ListOpenAsync(DisputeLookup.MaxOpen, ct);
+        var appealsTask = appeals.ListAsync(open: true, MaxCounted, ct);
+        var idChecksTask = profiles.ListPendingIdVerificationsAsync(MaxCounted, ct);
+        var failedTask = payouts.ListByStatusAsync(PayoutStatus.Failed, MaxCounted, ct);
+        var pendingTask = payouts.ListByStatusAsync(PayoutStatus.Pending, MaxCounted, ct);
+        await Task.WhenAll(openTask, appealsTask, idChecksTask, failedTask, pendingTask).ConfigureAwait(false);
+        var open = await openTask.ConfigureAwait(false);
 
         return new OverviewViewDto(
             OpenDisputes: open.Count,
-            OpenReports: 0,
-            SeriousReports: 0,
-            OpenAppeals: 0,
-            PendingIdChecks: 0,
-            FailedPayouts: 0,
-            PendingPayouts: 0,
-            ActiveListings: 0,
-            Daily: [],
-            Last30: new Last30View(0, 0, 0, 0),
-            Previous30: new Previous30View(0, 0, 0),
+            OpenReports: null,
+            SeriousReports: null,
+            OpenAppeals: (await appealsTask.ConfigureAwait(false)).Count,
+            PendingIdChecks: (await idChecksTask.ConfigureAwait(false))
+                .Count(p => p is { IdVerificationStatus: IdVerificationStatus.Pending, IdName: not null }),
+            FailedPayouts: (await failedTask.ConfigureAwait(false)).Count,
+            PendingPayouts: (await pendingTask.ConfigureAwait(false)).Count,
+            ActiveListings: null,
+            Daily: null,
+            Last30: null,
+            Previous30: null,
             DisputeOpenedAt: [.. open.Select(o => o.Dispute!.OpenedAt)]);
     }
 }

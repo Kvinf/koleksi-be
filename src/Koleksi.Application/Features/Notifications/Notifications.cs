@@ -74,6 +74,27 @@ public sealed partial class NotificationWriter(
         }
     }
 
+    /// <summary>A higher bid came in: a row for the person who was leading. One unread row per lot is enough in a bidding war.</summary>
+    public async Task OutbidAsync(string outbidUserId, string listingId, string title, string href, CancellationToken ct)
+    {
+        try
+        {
+            var recent = await notifications.ListAsync(outbidUserId, 10, ct).ConfigureAwait(false);
+            if (recent.Any(row => row.Kind == NotificationKind.AuctionOutbid && !row.IsRead
+                && string.Equals(row.SubjectId, listingId, StringComparison.Ordinal)))
+            {
+                return;
+            }
+
+            await notifications.AddAsync(
+                Notification.ForOutbid(outbidUserId, listingId, title, href, clock.UtcNow), ct).ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is not OperationCanceledException)
+        {
+            LogWriteFailed(logger, "auction-outbid", listingId, failure);
+        }
+    }
+
     /// <summary>An auction closed: one row for the winner, one for the seller.</summary>
     /// <remarks>
     /// The close announcement may run more than once for one close (it is safe to repeat by design),

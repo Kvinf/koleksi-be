@@ -123,11 +123,12 @@ public sealed class BackofficeTests
     // ─── Overview ────────────────────────────────────────────────────────────────
 
     [Fact]
-    public async Task The_overview_counts_open_disputes_and_leaves_every_other_figure_empty()
+    public async Task The_overview_counts_the_queues_and_leaves_out_figures_it_does_not_have()
     {
         using var factory = new AdminApiFactory();
         var older = factory.Dispute(openedAt: factory.Clock.UtcNow.AddDays(-5));
         var newer = factory.Dispute(openedAt: factory.Clock.UtcNow.AddDays(-1));
+        factory.BanAppeals.Seed(BanAppeal.File("banned-user", factory.Clock.UtcNow.AddDays(-2), "I paid late because the payment page failed twice.", factory.Clock));
         using var client = factory.CreateStaffClient();
 
         var overview = await client.GetFromJsonAsync<JsonElement>("/api/admin/overview");
@@ -136,15 +137,17 @@ public sealed class BackofficeTests
         overview.GetProperty("disputeOpenedAt").EnumerateArray().Select(e => e.GetDateTimeOffset()).ToList()
             .ShouldBe([older.Dispute!.OpenedAt, newer.Dispute!.OpenedAt], ignoreOrder: true);
 
-        // Only the dispute fields are real in this milestone; the rest are zero or empty by design.
-        foreach (var zero in new[] { "openReports", "seriousReports", "openAppeals", "pendingIdChecks", "failedPayouts", "pendingPayouts", "activeListings" })
+        overview.GetProperty("openAppeals").GetInt32().ShouldBe(1);
+        foreach (var empty in new[] { "pendingIdChecks", "failedPayouts", "pendingPayouts" })
         {
-            overview.GetProperty(zero).GetInt32().ShouldBe(0, zero);
+            overview.GetProperty(empty).GetInt32().ShouldBe(0, empty);
         }
 
-        overview.GetProperty("daily").GetArrayLength().ShouldBe(0);
-        overview.GetProperty("last30").GetProperty("gmv").GetInt64().ShouldBe(0);
-        overview.GetProperty("previous30").GetProperty("orders").GetInt32().ShouldBe(0);
+        // No source yet, so left out: a zero here would be read as a fact.
+        foreach (var missing in new[] { "openReports", "seriousReports", "activeListings", "daily", "last30", "previous30" })
+        {
+            overview.TryGetProperty(missing, out _).ShouldBeFalse(missing);
+        }
     }
 
     // ─── The queue ───────────────────────────────────────────────────────────────

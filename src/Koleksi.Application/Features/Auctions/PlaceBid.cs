@@ -1,4 +1,5 @@
 using Koleksi.Application.Abstractions;
+using Koleksi.Application.Features.Notifications;
 using Koleksi.Application.Features.Sellers;
 using Koleksi.Domain.Auctions;
 using Koleksi.Domain.Common;
@@ -30,8 +31,13 @@ public sealed partial class PlaceBidHandler(
     ICurrentUser currentUser,
     IClock clock,
     PublicIdentityResolver identities,
+    NotificationWriter notificationWriter,
+    IRealtimeBroadcaster realtime,
     ILogger<PlaceBidHandler> logger)
 {
+    /// <summary>Private signal to the bidder who just lost the lead: their bell has a new row.</summary>
+    public const string OutbidEvent = "auction-outbid";
+
     // Source-generated log methods. Bidding is the hottest write path in the product,
     // and these avoid boxing the arguments and allocating a params array on every call
     // — including calls that are discarded because the level is disabled.
@@ -134,6 +140,11 @@ public sealed partial class PlaceBidHandler(
                     LogEventPublishFailed(logger, command.ListingId, failure);
                 }
 
+                if (outcome.OutbidUserId is { } outbidUserId)
+                {
+                    await TellOutbidAsync(outbidUserId, command.ListingId, ct).ConfigureAwait(false);
+                }
+
                 return new PlaceBidResult(
                     Found: true,
                     IsLeading: outcome.IsLeading,
@@ -174,6 +185,27 @@ public sealed partial class PlaceBidHandler(
         throw DomainException.For(
             "auction.too_busy",
             "This auction is receiving a lot of bids right now. Please try again.");
+    }
+
+    /// <summary>Best effort: the bid is already saved. The push only says "re-read your bell"; it carries nothing about the new bidder.</summary>
+    private async Task TellOutbidAsync(string outbidUserId, string listingId, CancellationToken ct)
+    {
+        try
+        {
+            var listing = await listings.FindAsync(listingId, ct).ConfigureAwait(false);
+            if (listing is null)
+            {
+                return;
+            }
+
+            await notificationWriter.OutbidAsync(
+                outbidUserId, listingId, listing.Title, $"/lelang/{Slug.From(listing.Title)}-{listingId}", ct).ConfigureAwait(false);
+            await realtime.PublishAsync(RealtimeTopics.User(outbidUserId), OutbidEvent, new { listingId }, ct).ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is not OperationCanceledException)
+        {
+            LogEventPublishFailed(logger, listingId, failure);
+        }
     }
 }
 

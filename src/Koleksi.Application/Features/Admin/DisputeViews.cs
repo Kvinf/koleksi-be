@@ -80,21 +80,21 @@ public sealed record Last30View(long Gmv, int Orders, long Fees, long Refunds);
 public sealed record Previous30View(long Gmv, int Orders, long Fees);
 
 /// <summary>
-/// The overview. <b>Only the dispute fields are real in Milestone 1</b>; everything else is zero or empty until the milestone
-/// that owns it (reports 2, ID checks and payouts 3, money 4) fills it in.
+/// The overview: the queues that exist, counted (up to 100 each). Reports and the money figures have no source yet, so they are
+/// null and left out of the answer; the page hides them rather than showing a zero that is not true.
 /// </summary>
 public sealed record OverviewViewDto(
     int OpenDisputes,
-    int OpenReports,
-    int SeriousReports,
+    int? OpenReports,
+    int? SeriousReports,
     int OpenAppeals,
     int PendingIdChecks,
     int FailedPayouts,
     int PendingPayouts,
-    int ActiveListings,
-    IReadOnlyList<DailyPointView> Daily,
-    Last30View Last30,
-    Previous30View Previous30,
+    int? ActiveListings,
+    IReadOnlyList<DailyPointView>? Daily,
+    Last30View? Last30,
+    Previous30View? Previous30,
     IReadOnlyList<DateTimeOffset> DisputeOpenedAt);
 
 public sealed record HolidayView(string Date, string Name, string Kind);
